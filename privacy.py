@@ -26,6 +26,18 @@ def ensure_env_secret(name):
     if current:
         return current
     if config.IN_CLOUD:
+        import glob
+        import os
+        found = sorted(glob.glob("/etc/secrets/*") + glob.glob("/etc/secrets/.*"))
+        log.error("Secret files Render gave Wafir: %s", found or "none")
+        for f in found:
+            try:
+                names = [ln.split("=", 1)[0].strip() for ln in open(f, encoding="utf-8", errors="replace")
+                         if "=" in ln and not ln.lstrip().startswith("#")]
+                log.error("  %s holds settings named: %s", f, ", ".join(names) or "(none)")
+            except OSError as e:
+                log.error("  %s can't be read: %s", f, e)
+        log.error("%s in normal environment variables: %s", name, "yes" if os.getenv(name) else "no")
         # A new random value on every cloud restart would lock out Muse (new key) and lose users
         # (new salt). In the cloud these must be set once in the host's environment settings.
         raise RuntimeError(f"{name} is not set. Add it in Render > Environment (copy it from your laptop's .env).")
