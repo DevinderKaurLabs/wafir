@@ -65,6 +65,13 @@ MAX_ITEMS = int(os.getenv("MAX_ITEMS", "15"))
 PORT = int(os.getenv("PORT", "5000"))
 # Running on a cloud host (Render sets RENDER=true). No .env file there: settings come from the host.
 IN_CLOUD = os.getenv("RENDER", "").lower() == "true" or os.getenv("WAFIR_CLOUD", "") == "1"
+if IN_CLOUD:
+    # Laptop-only settings pasted from .env must not break the server: there is no screen
+    # (always headless), no installed Chrome (use the bundled Chromium), and the address is
+    # the host's own permanent one, not the laptop's ngrok tunnel.
+    HEADLESS = True
+    BROWSER_CHANNEL = None
+    PUBLIC_BASE_URL = (os.getenv("RENDER_EXTERNAL_URL") or PUBLIC_BASE_URL).rstrip("/")
 
 # Any long random text. Used to scramble phone numbers before storing them.
 # Left empty, Wafir creates one on first run and saves it to .env.
