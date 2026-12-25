@@ -6,6 +6,9 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
+# On Render the same .env can be added once as a Secret File (Environment > Secret Files);
+# Render places it at /etc/secrets/.env. Values set as normal variables still win.
+load_dotenv("/etc/secrets/.env")
 
 
 def _bool(name, default):
