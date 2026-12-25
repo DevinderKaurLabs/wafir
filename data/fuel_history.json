@@ -1,0 +1,16 @@
+{
+  "_note": "Official UAE Fuel Price Committee retail prices, AED per litre, as reported by Gulf News, Khaleej Times and Emirates 24|7. null = not found in sources yet; run `python cli.py fuel --backfill` to fill gaps automatically.",
+  "months": {
+    "2025-11": {"super98": 2.63, "special95": 2.51, "eplus91": 2.44, "diesel": 2.67},
+    "2025-12": {"super98": 2.70, "special95": 2.58, "eplus91": 2.51, "diesel": 2.85},
+    "2026-01": {"super98": 2.53, "special95": 2.42, "eplus91": 2.34, "diesel": 2.55},
+    "2026-02": {"super98": null, "special95": 2.33, "eplus91": 2.26, "diesel": 2.52},
+    "2026-05": {"super98": 3.66, "special95": 3.55, "eplus91": 3.48, "diesel": null},
+    "2026-06": {"super98": 3.95, "special95": null, "eplus91": null, "diesel": null},
+    "2026-08": {"super98": 3.60, "special95": 3.49, "eplus91": 3.41, "diesel": 3.80},
+    "2026-09": {"super98": 3.80, "special95": 3.69, "eplus91": 3.61, "diesel": 4.30},
+    "2026-10": {"super98": 4.40, "special95": 4.28, "eplus91": 4.21, "diesel": 4.80},
+    "2026-11": {"super98": 4.16, "special95": 4.04, "eplus91": 3.97, "diesel": 4.75},
+    "2026-12": {"super98": 3.28, "special95": 3.16, "eplus91": 3.09, "diesel": 4.24}
+  }
+}

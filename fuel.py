@@ -1,0 +1,429 @@
+"""UAE petrol prices: history, next-month forecast and WhatsApp alerts.
+
+How the forecast works
+- The UAE Fuel Price Committee sets next month's price from global oil prices of the current
+  month. So we learn the link between last month's average Brent crude price and this month's
+  UAE pump price (a straight-line fit over past months), then apply it to the Brent average
+  so far this month. Confidence grows as the month goes on.
+- We also show the 6-month weighted average (recent months count more) as a reference.
+All prices come from real sources: official monthly announcements (via news search snippets)
+and Brent futures from Yahoo Finance / Stooq. No made-up numbers.
+"""
+import calendar
+import datetime as dt
+import json
+import math
+import re
+import statistics
+from zoneinfo import ZoneInfo
+
+import requests
+
+import config
+import db
+
+GRADES = {"super98": "Super 98", "special95": "Special 95", "eplus91": "E-Plus 91", "diesel": "Diesel"}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+
+
+# ---------------- months ----------------
+def today_dubai():
+    return dt.datetime.now(ZoneInfo(config.TIMEZONE)).date()
+
+
+def month_key(d):
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def add_months(key, n):
+    y, m = map(int, key.split("-"))
+    m += n
+    y += (m - 1) // 12
+    m = (m - 1) % 12 + 1
+    return f"{y:04d}-{m:02d}"
+
+
+def month_label(key):
+    y, m = map(int, key.split("-"))
+    return f"{calendar.month_name[m]} {y}"
+
+
+def month_short(key):
+    return calendar.month_abbr[int(key.split("-")[1])]
+
+
+# ---------------- history ----------------
+def seed_history():
+    if db.fuel_all():
+        return
+    with open(config.DATA_DIR / "fuel_history.json", encoding="utf-8") as f:
+        months = json.load(f)["months"]
+    for k, v in months.items():
+        db.fuel_upsert(k, v.get("super98"), v.get("special95"), v.get("eplus91"), v.get("diesel"), "seed")
+
+
+def history():
+    seed_history()
+    return {r["month"]: r for r in db.fuel_all()}
+
+
+def current_prices(today=None):
+    """Latest announced month that is not in the future."""
+    today = today or today_dubai()
+    h = history()
+    cur = month_key(today)
+    months = sorted(m for m in h if m <= cur)
+    if not months:
+        return None, None
+    m = months[-1]
+    return m, h[m]
+
+
+def weighted_average(grade, upto_month, n=6):
+    h = history()
+    vals = []
+    for i in range(n - 1, -1, -1):
+        k = add_months(upto_month, -i)
+        if k in h and h[k].get(grade):
+            vals.append(h[k][grade])
+    if not vals:
+        return None
+    weights = list(range(1, len(vals) + 1))
+    return round(sum(v * w for v, w in zip(vals, weights)) / sum(weights), 2)
+
+
+# ---------------- Brent crude ----------------
+def brent_daily():
+    """List of (date, close) for ~1 year. Yahoo first, Stooq as backup."""
+    try:
+        r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/BZ=F",
+                         params={"range": "1y", "interval": "1d"}, headers=UA, timeout=20)
+        r.raise_for_status()
+        res = r.json()["chart"]["result"][0]
+        closes = res["indicators"]["quote"][0]["close"]
+        out = [(dt.datetime.fromtimestamp(t, dt.timezone.utc).date(), c)
+               for t, c in zip(res["timestamp"], closes) if c]
+        if len(out) > 20:
+            return out
+    except Exception:
+        pass
+    try:
+        r = requests.get("https://stooq.com/q/d/l/", params={"s": "cb.f", "i": "d"}, headers=UA, timeout=20)
+        rows = [line.split(",") for line in r.text.strip().splitlines()[1:]]
+        out = [(dt.date.fromisoformat(x[0]), float(x[4])) for x in rows if len(x) >= 5 and x[4]]
+        cutoff = dt.date.today() - dt.timedelta(days=400)
+        return [x for x in out if x[0] >= cutoff]
+    except Exception:
+        return []
+
+
+def brent_monthly(daily):
+    by = {}
+    for d, c in daily:
+        by.setdefault(month_key(d), []).append(c)
+    return {k: (round(statistics.mean(v), 2), len(v)) for k, v in by.items()}
+
+
+# ---------------- forecast ----------------
+def _fit(xs, ys):
+    """Least-squares line y = a + b*x. Falls back to ratio if too few points."""
+    if len(xs) >= 4:
+        mx, my = statistics.mean(xs), statistics.mean(ys)
+        sxx = sum((x - mx) ** 2 for x in xs)
+        if sxx > 0:
+            b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+            a = my - b * mx
+            if b > 0:
+                return a, b
+    ratio = statistics.median(y / x for x, y in zip(xs, ys))
+    return 0.0, ratio
+
+
+def forecast(today=None, daily=None):
+    """Forecast next month's prices. Returns dict or None if data is missing."""
+    today = today or today_dubai()
+    cur_month, cur = current_prices(today)
+    if not cur_month:
+        return None
+    daily = daily if daily is not None else brent_daily()
+    if not daily:
+        return None
+    brent = brent_monthly(daily)
+    this_month = month_key(today)
+    if this_month not in brent:
+        return None
+    mtd_avg, mtd_days = brent[this_month]
+    h = history()
+    result = {"for_month": add_months(cur_month, 1), "based_on": cur_month,
+              "brent_mtd": mtd_avg, "brent_days": mtd_days, "grades": {}}
+    for g in GRADES:
+        xs, ys = [], []
+        for m, row in h.items():
+            prev = add_months(m, -1)
+            if row.get(g) and prev in brent and prev != this_month:
+                xs.append(brent[prev][0])
+                ys.append(row[g])
+        if len(xs) < 2 or not cur.get(g):
+            continue
+        a, b = _fit(xs, ys)
+        pred = round(a + b * mtd_avg, 2)
+        change = (pred - cur[g]) / cur[g]
+        # ± spread: how far the model's fitted prices were from the real ones in past months
+        resid = [y - (a + b * x) for x, y in zip(xs, ys)]
+        dof = max(1, len(resid) - (2 if a else 1))
+        sd = round(math.sqrt(sum(r * r for r in resid) / dof), 2)
+        result["grades"][g] = {"now": cur[g], "predicted": pred, "change_pct": round(change * 100, 1),
+                               "direction": "up" if change > 0.015 else "down" if change < -0.015 else "same",
+                               "sd": sd, "low": round(pred - sd, 2), "high": round(pred + sd, 2),
+                               "months_used": len(xs)}
+    result["method"] = "Brent crude link (last month's oil price → this month's UAE price)"
+    day = today.day
+    result["confidence"] = "low" if day < 10 else "medium" if day < 20 else "high"
+    return result if result["grades"] else None
+
+
+def fallback_forecast(grade, today=None):
+    """No oil data: predict next month as the 6-month weighted average, ± the SD of those 6 months."""
+    today = today or today_dubai()
+    m, row = current_prices(today)
+    if not row or not row.get(grade):
+        return None
+    vals = [history()[k][grade] for k in (add_months(m, -i) for i in range(5, -1, -1))
+            if k in history() and history()[k].get(grade)]
+    if len(vals) < 2:
+        return None
+    pred = weighted_average(grade, m)
+    sd = round(statistics.stdev(vals), 2)
+    change = (pred - row[grade]) / row[grade]
+    return {"now": row[grade], "predicted": pred, "sd": sd, "low": round(pred - sd, 2), "high": round(pred + sd, 2),
+            "change_pct": round(change * 100, 1), "months_used": len(vals),
+            "direction": "up" if change > 0.015 else "down" if change < -0.015 else "same"}
+
+
+def forecast_or_fallback(today=None):
+    """Oil-based forecast when oil data loads; otherwise the 6-month weighted average for
+    every grade, marked low confidence, so the chat answer matches the dashboard."""
+    today = today or today_dubai()
+    fc = forecast(today)
+    if fc:
+        return fc
+    m, _ = current_prices(today)
+    if not m:
+        return None
+    grades = {g: f for g in GRADES if (f := fallback_forecast(g, today))}
+    if not grades:
+        return None
+    return {"for_month": add_months(m, 1), "based_on": m, "grades": grades, "confidence": "low",
+            "method": "6-month weighted average (oil data unavailable)"}
+
+
+def dashboard_data(grade="special95", today=None, fc=None, window=6):
+    """Everything the petrol dashboard draws: actual monthly prices, their mean and SD,
+    and next month's prediction with a ±1 SD range."""
+    today = today or today_dubai()
+    grade = grade if grade in GRADES else "special95"
+    m, row = current_prices(today)
+    h = history()
+    months = [add_months(m, -i) for i in range(window - 1, -1, -1)] if m else []
+    points = [{"month": k, "label": f"{month_short(k)} {k[2:4]}", "price": (h.get(k) or {}).get(grade)}
+              for k in months]
+    known = [p["price"] for p in points if p["price"] is not None]
+    fc = fc if fc is not None else forecast(today)
+    g = (fc or {}).get("grades", {}).get(grade)
+    method = (fc or {}).get("method")
+    confidence = (fc or {}).get("confidence")
+    if not g:
+        g = fallback_forecast(grade, today)
+        method = "6-month weighted average (oil data unavailable)" if g else None
+        confidence = "low" if g else None
+    nxt = add_months(m, 1) if m else None
+    return {
+        "grade": grade, "grade_name": GRADES[grade], "grades": [[k, v] for k, v in GRADES.items()],
+        "current_month": m, "current_price": row.get(grade) if row else None,
+        "points": points,
+        # the same 6-month moving average used in chat and in the backup forecast
+        # (each month weighted by how recent it is: oldest x1 ... this month x6)
+        "mean": weighted_average(grade, m, window) if m else None,
+        "mean_kind": f"{window}-month moving average",
+        "window": window,
+        "sd_prices": round(statistics.stdev(known), 2) if len(known) > 1 else None,
+        "months_with_data": len(known),
+        "next": ({"month": nxt, "label": f"{month_short(nxt)} {nxt[2:4]}", **g, "method": method,
+                  "confidence": confidence} if g and nxt else None),
+        "generated": today.isoformat(),
+        "source": "UAE Fuel Price Committee monthly prices (via official announcements); Brent crude from Yahoo Finance/Stooq.",
+    }
+
+
+# ---------------- official announcements ----------------
+EXTRACT_SYSTEM = """You read web search snippets about UAE retail fuel prices.
+Return JSON for the requested month only:
+{"found": true|false, "super98": number|null, "special95": number|null, "eplus91": number|null,
+ "diesel": number|null}
+found=true only if the snippets clearly state the prices that apply IN the requested month
+(careful: snippets also mention the previous month's prices). Prices are AED per litre."""
+
+
+def _search_snippets(query):
+    from bs4 import BeautifulSoup
+    texts = []
+    try:
+        r = requests.post("https://html.duckduckgo.com/html/", data={"q": query}, headers=UA, timeout=20)
+        soup = BeautifulSoup(r.text, "html.parser")
+        for res in soup.select(".result")[:8]:
+            texts.append(res.get_text(" ", strip=True))
+    except Exception:
+        pass
+    if len(texts) < 2:
+        try:
+            r = requests.get("https://www.bing.com/search", params={"q": query}, headers=UA, timeout=20)
+            soup = BeautifulSoup(r.text, "html.parser")
+            for res in soup.select("li.b_algo")[:8]:
+                texts.append(res.get_text(" ", strip=True))
+        except Exception:
+            pass
+    return texts
+
+
+def _valid(p):
+    vals = [p.get(g) for g in GRADES]
+    if p.get("special95") is None:
+        return False
+    if any(v is not None and not (1.0 <= float(v) <= 8.0) for v in vals):
+        return False
+    s98, s95, e91 = p.get("super98"), p.get("special95"), p.get("eplus91")
+    if s98 and s95 and s98 < s95:
+        return False
+    if s95 and e91 and s95 < e91:
+        return False
+    return True
+
+
+def fetch_announced(month):
+    """Find the official prices for `month` (YYYY-MM) from news snippets. Returns dict or None."""
+    import llm
+    label = month_label(month)
+    snippets = _search_snippets(f"UAE petrol diesel prices {label} announced Super 98 Special 95")
+    snippets = [s for s in snippets if calendar.month_name[int(month[5:])] in s]
+    if not snippets:
+        return None
+    data = llm.chat_json(EXTRACT_SYSTEM, f"Requested month: {label}\n\n" + "\n\n".join(snippets)[:9000],
+                         max_tokens=300)
+    if not isinstance(data, dict) or not data.get("found"):
+        return None
+    prices = {g: (float(data[g]) if data.get(g) not in (None, "") else None) for g in GRADES}
+    if not _valid(prices):
+        return None
+    # every number must appear in the snippets text
+    blob = " ".join(snippets)
+    for g, v in prices.items():
+        if v is not None and f"{v:.2f}" not in blob:
+            prices[g] = None
+    if prices["special95"] is None:
+        return None
+    db.fuel_upsert(month, prices["super98"], prices["special95"], prices["eplus91"], prices["diesel"],
+                   "news-search")
+    return prices
+
+
+def backfill(months_back=13, today=None):
+    today = today or today_dubai()
+    h = history()
+    filled = []
+    for i in range(months_back, -1, -1):
+        m = add_months(month_key(today), -i)
+        row = h.get(m)
+        if not row or any(row.get(g) is None for g in GRADES):
+            got = fetch_announced(m)
+            if got:
+                filled.append(m)
+    return filled
+
+
+# ---------------- messages ----------------
+def fuel_message(user, today=None, fc=None, include_forecast=True):
+    import cards as cardmod
+    today = today or today_dubai()
+    grade = user.get("fuel_grade") or "special95"
+    tank = float(user.get("tank_litres") or 60)
+    m, row = current_prices(today)
+    if not row:
+        return "⛽ I don't have UAE fuel prices yet. Try again later."
+    lines = [f"⛽ Petrol prices for {month_label(m)} (per litre)"]
+    for g, name in GRADES.items():
+        if row.get(g):
+            mark = " ◀ yours" if g == grade else ""
+            lines.append(f"• {name}: AED {row[g]:.2f}{mark}")
+    if row.get(grade):
+        lines.append(f"Full {tank:.0f} L tank of {GRADES[grade]}: AED {row[grade] * tank:.2f}")
+    wavg = weighted_average(grade, m)
+    if wavg:
+        lines.append(f"6-month average: AED {wavg:.2f}")
+    if include_forecast:
+        fc = fc if fc is not None else forecast_or_fallback(today)
+        if fc and grade in fc["grades"]:
+            g = fc["grades"][grade]
+            nm = month_short(fc["for_month"])
+            if g["direction"] == "up":
+                extra = (g["predicted"] - g["now"]) * tank
+                lines.append(f"\n📈 Forecast for {nm}: likely UP about {abs(g['change_pct'])}% "
+                             f"(≈ AED {g['predicted']:.2f} ± {g.get('sd', 0):.2f}). Confidence: {fc['confidence']}"
+                             f"{' (no oil data today, based on recent months)' if fc.get('method', '').startswith('6-month') else ''}.")
+                sure = g.get("low", g["predicted"]) > g["now"]
+                lines.append(f"👉 {'Fill up' if sure else 'Leaning up: fill up'} before 1 {nm}"
+                             f"{'' if sure else ' if it is easy'}. A full tank could cost ≈ AED {extra:.2f} more after.")
+            elif g["direction"] == "down":
+                saved = (g["now"] - g["predicted"]) * tank
+                lines.append(f"\n📉 Forecast for {nm}: likely DOWN about {abs(g['change_pct'])}% "
+                             f"(≈ AED {g['predicted']:.2f} ± {g.get('sd', 0):.2f}). Confidence: {fc['confidence']}.")
+                sure = g.get("high", g["predicted"]) < g["now"]
+                lines.append(f"👉 {'If you can' if sure else 'Leaning down: if you can'}, wait until 1 {nm}. "
+                             f"A full tank could save ≈ AED {saved:.2f}.")
+            else:
+                lines.append(f"\n➖ Forecast for {nm}: about the same. Confidence: {fc['confidence']}.")
+        elif include_forecast:
+            lines.append("\n(Forecast unavailable right now: oil price data could not be loaded.)")
+    if config.PUBLIC_BASE_URL:
+        lines.append(f"📊 See your petrol chart: {config.PUBLIC_BASE_URL}/petrol?grade={grade}")
+    if row.get(grade):
+        amount = row[grade] * tank
+        best = cardmod.best_card(user.get("cards") or [], "fuel_station", "fuel", amount)
+        if best and best["cashback"] > 0:
+            lines.append(f"💳 Pay with {best['card']}: {best['rate'] * 100:.0f}% back ≈ AED {best['cashback']:.2f} per tank")
+        elif not user.get("cards"):
+            lines.append("💳 Tell me your cards (e.g. 'cards FAB cashback, ADCB 365') and I'll pick the best one.")
+    return "\n".join(lines)
+
+
+def run_daily(send, today=None, daily=None):
+    """Call once a day (scheduler). `send(phone, text)` delivers WhatsApp messages."""
+    import messages
+    today = today or today_dubai()
+    actions = []
+    next_m = add_months(month_key(today), 1)
+    last_day = calendar.monthrange(today.year, today.month)[1]
+
+    # 1) Forecast alert around the 26th
+    key = f"forecast-{next_m}"
+    if today.day >= 26 and not db.alert_done(key):
+        fc = forecast(today, daily)
+        if fc:
+            for u in db.users_with_fuel_alerts():
+                send(u["phone"], messages.localize(fuel_message(u, today, fc), u.get("lang")))
+            db.mark_alert(key)
+            actions.append(key)
+
+    # 2) New official prices (announced on the last days of the month)
+    target = next_m if today.day >= last_day - 3 else month_key(today) if today.day <= 2 else None
+    if target and target not in history():
+        key = f"announce-{target}"
+        if not db.alert_done(key) and fetch_announced(target):
+            for u in db.users_with_fuel_alerts():
+                text = f"🆕 Official prices for {month_label(target)} are out.\n\n" + \
+                       fuel_message(u, today if today.day <= 2 else dt.date(*map(int, target.split("-")), 1),
+                                    include_forecast=False)
+                send(u["phone"], messages.localize(text, u.get("lang")))
+            db.mark_alert(key)
+            actions.append(key)
+    return actions

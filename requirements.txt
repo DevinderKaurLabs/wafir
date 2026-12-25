@@ -1,0 +1,15 @@
+flask>=3.0
+twilio>=9.0
+openai>=1.40
+playwright>=1.45
+python-dotenv>=1.0
+requests>=2.31
+beautifulsoup4>=4.12
+apscheduler>=3.10
+faster-whisper>=1.0
+pytest>=8.0
+cryptography>=42.0
+psycopg[binary]>=3.1
+mcp>=2.3
+uvicorn>=0.30
+a2wsgi>=1.10

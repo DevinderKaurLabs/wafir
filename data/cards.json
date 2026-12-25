@@ -1,0 +1,93 @@
+{
+  "_note": "Rates are decimals (0.05 = 5%). Checked 17 Dec 2026 against the sources listed. Banks change terms often: confirm on the bank's Key Facts Statement before relying on a figure. null = not published in the source, treated as 0.",
+  "cards": [
+    {
+      "id": "adcb_365",
+      "name": "ADCB 365 Cashback",
+      "aliases": ["adcb 365", "365 cashback", "adcb cashback 365", "adcb"],
+      "rates": {"grocery": 0.03, "fuel": 0.05, "dining": 0.06, "online": null, "other": null},
+      "merchant_bonus": {},
+      "category_caps_aed": {},
+      "monthly_cap_aed": 1000,
+      "min_monthly_spend_note": "Requires a minimum monthly spend (see ADCB terms)",
+      "source": "https://www.adcb.com/en/personal/cards/credit-cards/365-cashback-card"
+    },
+    {
+      "id": "fab_cashback",
+      "name": "FAB Cashback",
+      "aliases": ["fab cashback", "fab", "first abu dhabi cashback"],
+      "rates": {"grocery": 0.05, "fuel": 0.05, "dining": 0.05, "online": 0.05, "other": null},
+      "merchant_bonus": {},
+      "category_caps_aed": {},
+      "monthly_cap_aed": 150,
+      "min_monthly_spend_note": "No minimum spend; cap AED 200/month for UAE nationals, AED 150 for expats",
+      "source": "https://www.lalamove.com/en-ae/blog/best-cashback-credit-cards-for-groceries-in-the-uae-2026-guide"
+    },
+    {
+      "id": "enbd_lulu_247",
+      "name": "Emirates NBD LuLu 247 Titanium",
+      "aliases": ["lulu 247", "lulu card", "enbd lulu", "emirates nbd lulu"],
+      "rates": {"grocery": 0.05, "fuel": null, "dining": null, "online": null, "other": null},
+      "merchant_bonus": {"lulu": 0.07},
+      "category_caps_aed": {},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "Free for life",
+      "source": "https://www.uaeexperthub.com/best-credit-cards-uae/"
+    },
+    {
+      "id": "mashreq_noon",
+      "name": "Mashreq noon Credit Card",
+      "aliases": ["mashreq noon", "noon card", "noon credit card"],
+      "rates": {"grocery": null, "fuel": null, "dining": null, "online": null, "other": null},
+      "merchant_bonus": {"noon": 0.05},
+      "category_caps_aed": {},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "Free for life",
+      "source": "https://www.uaeexperthub.com/best-credit-cards-uae/"
+    },
+    {
+      "id": "ei_switch",
+      "name": "Emirates Islamic Switch Cashback (Lifestyle mode)",
+      "aliases": ["emirates islamic switch", "switch cashback", "ei switch"],
+      "rates": {"grocery": 0.04, "fuel": 0.08, "dining": 0.04, "online": null, "other": null},
+      "merchant_bonus": {},
+      "category_caps_aed": {"fuel": 100, "grocery": 200, "dining": 200},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "Rates shown are for Lifestyle mode",
+      "source": "https://www.stashaway.ae/r/best-cashback-credit-cards-dubai-uae"
+    },
+    {
+      "id": "wio",
+      "name": "Wio Credit Card",
+      "aliases": ["wio"],
+      "rates": {"grocery": 0.02, "fuel": 0.02, "dining": 0.02, "online": 0.02, "other": 0.02},
+      "merchant_bonus": {},
+      "category_caps_aed": {},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "Flat 2% per source; check Wio plan terms",
+      "source": "https://www.uaeexperthub.com/best-credit-cards-uae/"
+    },
+    {
+      "id": "hsbc_live_plus",
+      "name": "HSBC Live+",
+      "aliases": ["hsbc live", "hsbc live+", "hsbc"],
+      "rates": {"grocery": 0.02, "fuel": null, "dining": null, "online": null, "other": null},
+      "merchant_bonus": {},
+      "category_caps_aed": {},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "",
+      "source": "https://www.paisabazaar.ae/cashback-credit-cards-cct/"
+    },
+    {
+      "id": "citi_cashback",
+      "name": "Citi Cashback",
+      "aliases": ["citi cashback", "citi", "citibank"],
+      "rates": {"grocery": 0.02, "fuel": null, "dining": null, "online": null, "other": null},
+      "merchant_bonus": {},
+      "category_caps_aed": {},
+      "monthly_cap_aed": null,
+      "min_monthly_spend_note": "",
+      "source": "https://www.paisabazaar.ae/credit-cards/articles/why-should-you-use-a-cashback-credit-card-for-emergencies-ccart/"
+    }
+  ]
+}

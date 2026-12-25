@@ -1,0 +1,279 @@
+"""Storage (SQLite by default, Postgres/Supabase if DATABASE_URL is set): users, shopping lists, family approvals, price cache, fuel history.
+
+Phone numbers are stored only as scrambled IDs + encrypted copies (see privacy.py).
+The rest of the app passes real numbers in and gets real numbers back.
+"""
+import json
+import logging
+import sqlite3
+import threading
+import time
+
+import config
+from privacy import dec, enc, hid
+
+log = logging.getLogger("wafir")
+
+_lock = threading.Lock()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    uid TEXT PRIMARY KEY,
+    phone_enc TEXT,
+    name TEXT,
+    lang TEXT DEFAULT 'en',
+    family_uid TEXT,
+    family_phone_enc TEXT,
+    family_name TEXT,
+    cards TEXT DEFAULT '[]',
+    fuel_alerts INTEGER DEFAULT 1,
+    fuel_grade TEXT DEFAULT 'special95',
+    tank_litres REAL DEFAULT 60,
+    last_result TEXT,
+    created REAL
+);
+CREATE TABLE IF NOT EXISTS lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT, items TEXT, raw TEXT, created REAL
+);
+CREATE TABLE IF NOT EXISTS pending (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    elder_uid TEXT, elder_phone_enc TEXT, family_uid TEXT, summary TEXT,
+    status TEXT DEFAULT 'waiting', created REAL
+);
+CREATE TABLE IF NOT EXISTS price_cache (
+    key TEXT PRIMARY KEY, data TEXT, ts REAL
+);
+CREATE TABLE IF NOT EXISTS fuel_prices (
+    month TEXT PRIMARY KEY,
+    super98 REAL, special95 REAL, eplus91 REAL, diesel REAL,
+    source TEXT
+);
+CREATE TABLE IF NOT EXISTS alerts_sent (
+    key TEXT PRIMARY KEY, ts REAL
+);
+"""
+
+
+def is_postgres():
+    return bool(config.DATABASE_URL)
+
+
+def _pg_schema():
+    return (SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+                  .replace(" REAL", " DOUBLE PRECISION"))
+
+
+def connect():
+    if is_postgres():
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(config.DATABASE_URL, autocommit=True, row_factory=dict_row)
+    config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(config.DB_PATH, check_same_thread=False)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def _user_columns(c):
+    if is_postgres():
+        rows = c.execute("SELECT column_name FROM information_schema.columns WHERE table_name='users'").fetchall()
+        return [r["column_name"] for r in rows]
+    return [r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()]
+
+
+_conn = None
+
+
+def conn():
+    global _conn
+    if _conn is None:
+        _conn = connect()
+        cols = _user_columns(_conn)
+        if cols and "uid" not in cols:  # database from the earlier version with plain phone numbers
+            log.warning("Old database with plain phone numbers found: removing it and starting fresh.")
+            for t in ("users", "lists", "pending"):
+                _conn.execute(f"DROP TABLE IF EXISTS {t}")
+            _conn.commit()
+        if is_postgres():
+            for stmt in _pg_schema().split(";"):
+                if stmt.strip():
+                    _conn.execute(stmt)
+        else:
+            _conn.executescript(SCHEMA)
+            _conn.commit()
+        log.info("Database: %s", "Postgres (DATABASE_URL)" if is_postgres() else config.DB_PATH)
+    return _conn
+
+
+def reset_for_tests(path):
+    """Point the module at a fresh database file (used by tests)."""
+    global _conn
+    config.DB_PATH = path
+    _conn = None
+    conn()
+
+
+def _sql(sql):
+    return sql.replace("?", "%s") if is_postgres() else sql
+
+
+def _run(fn):
+    """Run with one reconnect attempt (cloud Postgres connections can drop)."""
+    global _conn
+    with _lock:
+        try:
+            return fn(conn())
+        except Exception as e:
+            if not is_postgres() or "connection" not in str(e).lower():
+                raise
+            _conn = None
+            return fn(conn())
+
+
+def _exec(sql, args=()):
+    def go(c):
+        cur = c.execute(_sql(sql), args)
+        if not is_postgres():
+            c.commit()
+        return cur
+    return _run(go)
+
+
+def _one(sql, args=()):
+    row = _run(lambda c: c.execute(_sql(sql), args).fetchone())
+    return dict(row) if row else None
+
+
+def _all(sql, args=()):
+    return [dict(r) for r in _run(lambda c: c.execute(_sql(sql), args).fetchall())]
+
+
+def _insert_id(sql, args):
+    if is_postgres():
+        return _run(lambda c: c.execute(_sql(sql) + " RETURNING id", args).fetchone()["id"])
+    return _exec(sql, args).lastrowid
+
+
+def _upsert(table, cols, key, values):
+    ph = ",".join("?" * len(cols))
+    if is_postgres():
+        sets = ",".join(f"{c}=EXCLUDED.{c}" for c in cols if c != key)
+        sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({ph}) ON CONFLICT ({key}) DO UPDATE SET {sets}"
+    else:
+        sql = f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({ph})"
+    _exec(sql, values)
+
+
+# ---------------- users ----------------
+def _to_user(row):
+    u = dict(row)
+    u["phone"] = dec(u.pop("phone_enc", None))
+    u["family_phone"] = dec(u.pop("family_phone_enc", None))
+    u["cards"] = json.loads(u.get("cards") or "[]")
+    u["last_result"] = json.loads(u["last_result"]) if u.get("last_result") else None
+    return u
+
+
+def get_user(phone):
+    uid = hid(phone)
+    row = _one("SELECT * FROM users WHERE uid=?", (uid,))
+    if not row:
+        _exec("INSERT INTO users (uid, phone_enc, created) VALUES (?, ?, ?)", (uid, enc(phone), time.time()))
+        row = _one("SELECT * FROM users WHERE uid=?", (uid,))
+    u = _to_user(row)
+    u["phone"] = u["phone"] or phone
+    return u
+
+
+ALLOWED = {"name", "lang", "family_phone", "family_name", "cards", "fuel_alerts", "fuel_grade",
+           "tank_litres", "last_result"}
+
+
+def update_user(phone, **fields):
+    get_user(phone)
+    uid = hid(phone)
+    for k, v in fields.items():
+        if k not in ALLOWED:
+            raise ValueError(f"unknown user field {k}")
+        if k == "family_phone":
+            _exec("UPDATE users SET family_uid=?, family_phone_enc=? WHERE uid=?", (hid(v), enc(v), uid))
+            continue
+        if k in ("cards", "last_result"):
+            v = json.dumps(v)
+        _exec(f"UPDATE users SET {k}=? WHERE uid=?", (v, uid))
+
+
+def users_with_fuel_alerts():
+    return [u for u in (_to_user(r) for r in _all("SELECT * FROM users WHERE fuel_alerts=1")) if u["phone"]]
+
+
+# ---------------- lists ----------------
+def save_list(phone, items, raw):
+    _exec("INSERT INTO lists (uid, items, raw, created) VALUES (?,?,?,?)",
+          (hid(phone), json.dumps(items), raw, time.time()))
+
+
+def last_list(phone):
+    r = _one("SELECT * FROM lists WHERE uid=? ORDER BY id DESC LIMIT 1", (hid(phone),))
+    if r:
+        r["items"] = json.loads(r["items"])
+    return r
+
+
+# ---------------- family approvals ----------------
+def create_pending(elder_phone, family_phone, summary):
+    euid = hid(elder_phone)
+    _exec("UPDATE pending SET status='replaced' WHERE elder_uid=? AND status='waiting'", (euid,))
+    return _insert_id("INSERT INTO pending (elder_uid, elder_phone_enc, family_uid, summary, created) "
+                      "VALUES (?,?,?,?,?)", (euid, enc(elder_phone), hid(family_phone), summary, time.time()))
+
+
+def waiting_for_family(family_phone):
+    r = _one("SELECT * FROM pending WHERE family_uid=? AND status='waiting' ORDER BY id DESC LIMIT 1",
+             (hid(family_phone),))
+    if r:
+        r["elder_phone"] = dec(r.pop("elder_phone_enc"))
+    return r
+
+
+def set_pending(pid, status):
+    _exec("UPDATE pending SET status=? WHERE id=?", (status, pid))
+
+
+# ---------------- price cache ----------------
+def cache_get(key, max_age_hours):
+    """max_age_hours=None returns the newest cached result whatever its age."""
+    r = _one("SELECT * FROM price_cache WHERE key=?", (key,))
+    if r and (max_age_hours is None or time.time() - r["ts"] < max_age_hours * 3600):
+        return json.loads(r["data"])
+    return None
+
+
+def cache_set(key, data):
+    _upsert("price_cache", ["key", "data", "ts"], "key", (key, json.dumps(data), time.time()))
+
+
+# ---------------- fuel ----------------
+def fuel_upsert(month, super98, special95, eplus91, diesel, source):
+    old = _one("SELECT * FROM fuel_prices WHERE month=?", (month,))
+    if old:
+        # keep known values, fill gaps
+        super98 = super98 if super98 is not None else old["super98"]
+        special95 = special95 if special95 is not None else old["special95"]
+        eplus91 = eplus91 if eplus91 is not None else old["eplus91"]
+        diesel = diesel if diesel is not None else old["diesel"]
+    _upsert("fuel_prices", ["month", "super98", "special95", "eplus91", "diesel", "source"], "month",
+            (month, super98, special95, eplus91, diesel, source))
+
+
+def fuel_all():
+    return _all("SELECT * FROM fuel_prices ORDER BY month")
+
+
+def alert_done(key):
+    return _one("SELECT key FROM alerts_sent WHERE key=?", (key,)) is not None
+
+
+def mark_alert(key):
+    _upsert("alerts_sent", ["key", "ts"], "key", (key, time.time()))
