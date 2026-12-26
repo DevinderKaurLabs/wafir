@@ -57,6 +57,8 @@ DELIVERY_LNG = float(os.getenv("DELIVERY_LNG", "0") or 0) or None
 HEADLESS = _first("BROWSER_HEADLESS", "HEADLESS", default="1").lower() in ("1", "true", "yes", "on")
 BROWSER_CHANNEL = os.getenv("BROWSER_CHANNEL", "").strip() or None
 SCRAPE_CONCURRENCY = int(os.getenv("SCRAPE_CONCURRENCY", "4"))
+# Longest a whole price check may take before Wafir answers with what it has (seconds).
+SEARCH_DEADLINE = int(os.getenv("SEARCH_DEADLINE", "300"))
 # How long scraped prices are reused. PRICE_MAX_AGE_DAYS (days) or CACHE_HOURS (hours).
 CACHE_HOURS = (float(_first("PRICE_MAX_AGE_DAYS")) * 24 if _first("PRICE_MAX_AGE_DAYS")
                else float(_first("CACHE_HOURS", default="6")))
@@ -74,6 +76,9 @@ if IN_CLOUD:
     # the host's own permanent one, not the laptop's ngrok tunnel.
     HEADLESS = True
     BROWSER_CHANNEL = None
+    # Small cloud machines: one store page at a time, and always answer within ~3 minutes.
+    SCRAPE_CONCURRENCY = int(os.getenv("SCRAPE_CONCURRENCY", "1"))
+    SEARCH_DEADLINE = int(os.getenv("SEARCH_DEADLINE", "180"))
     PUBLIC_BASE_URL = (os.getenv("RENDER_EXTERNAL_URL") or PUBLIC_BASE_URL).rstrip("/")
 
 # Any long random text. Used to scramble phone numbers before storing them.

@@ -380,8 +380,14 @@ async def open_context(p, headless=None):
     """Chrome with a saved profile, so delivery areas, cookies and logins are remembered."""
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     show = not (config.HEADLESS if headless is None else headless)
+    args = ["--disable-blink-features=AutomationControlled"] + (["--start-maximized"] if show else [])
+    if config.IN_CLOUD:
+        # keep Chromium small on a 512 MB server
+        args += ["--disable-dev-shm-usage", "--disable-gpu", "--no-zygote", "--renderer-process-limit=1",
+                 "--disable-extensions", "--disable-background-networking", "--mute-audio",
+                 "--js-flags=--max-old-space-size=192"]
     opts = {"headless": not show,
-            "args": ["--disable-blink-features=AutomationControlled"] + (["--start-maximized"] if show else []),
+            "args": args,
             "locale": "en-AE", "timezone_id": "Asia/Dubai"}
     if show:
         opts["no_viewport"] = True  # page fits the real window, so pop-up buttons are never cut off
@@ -405,16 +411,37 @@ async def _search_all(queries, store_keys):
     async with async_playwright() as p:
         context = await open_context(p)
 
+        heavy = ("image", "media", "font") + (("stylesheet",) if config.IN_CLOUD else ())
+        trackers = ("google-analytics", "googletagmanager", "doubleclick", "facebook.net", "hotjar",
+                    "clarity.ms", "segment.io", "tiktok", "snapchat", "criteo", "branch.io")
+
         async def block_heavy(route):
-            if route.request.resource_type in ("image", "media", "font"):
+            req = route.request
+            if req.resource_type in heavy or any(t in req.url for t in trackers):
                 await route.abort()
             else:
                 await route.continue_()
 
         await context.route("**/*", block_heavy)
-        tasks = [_search_one(context, s, q, sem) for q in queries for s in stores]
-        results = await asyncio.gather(*tasks)
-        await context.close()
+        jobs = [(s, q) for q in queries for s in stores]
+        tasks = [asyncio.ensure_future(_search_one(context, s, q, sem)) for s, q in jobs]
+        try:
+            # always answer: whatever isn't done by the deadline is reported as "too slow"
+            done, pending = await asyncio.wait(tasks, timeout=config.SEARCH_DEADLINE)
+            for t in pending:
+                t.cancel()
+            results = []
+            for (s, q), t in zip(jobs, tasks):
+                if t in done and not t.cancelled() and t.exception() is None:
+                    results.append(t.result())
+                else:
+                    results.append({"store": s.key, "query": q, "url": None, "candidates": [],
+                                    "error": "too slow to answer in time"})
+        finally:
+            try:
+                await asyncio.wait_for(context.close(), timeout=30)
+            except Exception:
+                pass
 
     by_query = {q: {} for q in queries}
     for r in results:
