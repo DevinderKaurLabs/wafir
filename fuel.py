@@ -12,12 +12,15 @@ and Brent futures from Yahoo Finance / Stooq. No made-up numbers.
 import calendar
 import datetime as dt
 import json
+import logging
 import math
 import re
 import statistics
 from zoneinfo import ZoneInfo
 
 import requests
+
+log = logging.getLogger("wafir.fuel")
 
 import config
 import db
@@ -201,21 +204,74 @@ def fallback_forecast(grade, today=None):
             "direction": "up" if change > 0.015 else "down" if change < -0.015 else "same"}
 
 
-def forecast_or_fallback(today=None):
-    """Oil-based forecast when oil data loads; otherwise the 6-month weighted average for
-    every grade, marked low confidence, so the chat answer matches the dashboard."""
+def news_outlook(today=None, search=None):
+    """What trusted UAE media and WAM say about next month (see fuel_news.py)."""
+    import fuel_news
+    today = today or today_dubai()
+    m, _ = current_prices(today)
+    if not m:
+        return None
+    try:
+        return fuel_news.media_outlook(add_months(m, 1), search=search)
+    except Exception as e:  # never let a news lookup break the petrol answer
+        log.warning("fuel news lookup failed: %s", e)
+        return None
+
+
+def _typical_monthly_move(grade):
+    """SD of month-to-month changes over the last 12 months: how much prices usually move."""
+    h = history()
+    months = sorted(h)[-13:]
+    diffs = [h[b][grade] - h[a][grade] for a, b in zip(months, months[1:])
+             if h[a].get(grade) and h[b].get(grade) and add_months(a, 1) == b]
+    return round(statistics.pstdev(diffs), 2) if len(diffs) >= 2 else 0.1
+
+
+def forecast_or_fallback(today=None, news=None):
+    """Oil-based forecast when oil data loads. Otherwise:
+    1) trusted news estimate (e.g. Gulf News "5 to 15 fils" cut), or
+    2) "same as this month" ± how much prices usually move in a month.
+    (The old 6-month-average fallback pointed the wrong way after sharp drops, so it is gone.)"""
     today = today or today_dubai()
     fc = forecast(today)
     if fc:
         return fc
-    m, _ = current_prices(today)
-    if not m:
+    m, row = current_prices(today)
+    if not m or not row:
         return None
-    grades = {g: f for g in GRADES if (f := fallback_forecast(g, today))}
+    news = news if news is not None else news_outlook(today)
+    use_news = bool(news and news.get("consensus") in ("down", "up", "same"))
+    grades = {}
+    for g in GRADES:
+        now = row.get(g)
+        if not now:
+            continue
+        sd = _typical_monthly_move(g)
+        if use_news and news.get("fils_range") and news["consensus"] in ("down", "up"):
+            lo_f, hi_f = news["fils_range"]
+            sign = -1 if news["consensus"] == "down" else 1
+            pred = round(now + sign * (lo_f + hi_f) / 200, 2)
+            low, high = sorted((round(now + sign * lo_f / 100, 2), round(now + sign * hi_f / 100, 2)))
+            spread = round((high - low) / 2, 2)
+        else:
+            pred, spread = now, sd
+            low, high = round(now - sd, 2), round(now + sd, 2)
+        change = (pred - now) / now
+        direction = (news["consensus"] if use_news
+                     else "up" if change > 0.015 else "down" if change < -0.015 else "same")
+        grades[g] = {"now": now, "predicted": pred, "sd": spread, "low": low, "high": high,
+                     "change_pct": round(change * 100, 1), "direction": direction, "months_used": 0}
     if not grades:
         return None
-    return {"for_month": add_months(m, 1), "based_on": m, "grades": grades, "confidence": "low",
-            "method": "6-month weighted average (oil data unavailable)"}
+    if use_news:
+        names = ", ".join(a["source"] for a in news["articles"][:3])
+        method = f"Trusted news estimate ({names})" + ("" if news.get("fils_range") else ", no figure given")
+        conf = "medium" if len(news["articles"]) >= 2 else "low"
+    else:
+        method = "No change expected yet (oil data and news forecasts unavailable)"
+        conf = "low"
+    return {"for_month": add_months(m, 1), "based_on": m, "grades": grades, "confidence": conf,
+            "method": method, "news": news}
 
 
 def dashboard_data(grade="special95", today=None, fc=None, window=6):
@@ -229,14 +285,11 @@ def dashboard_data(grade="special95", today=None, fc=None, window=6):
     points = [{"month": k, "label": f"{month_short(k)} {k[2:4]}", "price": (h.get(k) or {}).get(grade)}
               for k in months]
     known = [p["price"] for p in points if p["price"] is not None]
-    fc = fc if fc is not None else forecast(today)
+    fc = fc if fc is not None else forecast_or_fallback(today)
     g = (fc or {}).get("grades", {}).get(grade)
     method = (fc or {}).get("method")
     confidence = (fc or {}).get("confidence")
-    if not g:
-        g = fallback_forecast(grade, today)
-        method = "6-month weighted average (oil data unavailable)" if g else None
-        confidence = "low" if g else None
+    news = (fc or {}).get("news") if fc and "news" in fc else news_outlook(today)
     nxt = add_months(m, 1) if m else None
     return {
         "grade": grade, "grade_name": GRADES[grade], "grades": [[k, v] for k, v in GRADES.items()],
@@ -251,8 +304,10 @@ def dashboard_data(grade="special95", today=None, fc=None, window=6):
         "months_with_data": len(known),
         "next": ({"month": nxt, "label": f"{month_short(nxt)} {nxt[2:4]}", **g, "method": method,
                   "confidence": confidence} if g and nxt else None),
+        "news": news,
         "generated": today.isoformat(),
-        "source": "UAE Fuel Price Committee monthly prices (via official announcements); Brent crude from Yahoo Finance/Stooq.",
+        "source": ("UAE Fuel Price Committee monthly prices (via official announcements); Brent crude from "
+                   "Yahoo Finance/Stooq; news forecasts from Khaleej Times, Gulf News, The National and WAM."),
     }
 
 
@@ -368,8 +423,7 @@ def fuel_message(user, today=None, fc=None, include_forecast=True):
             if g["direction"] == "up":
                 extra = (g["predicted"] - g["now"]) * tank
                 lines.append(f"\n📈 Forecast for {nm}: likely UP about {abs(g['change_pct'])}% "
-                             f"(≈ AED {g['predicted']:.2f} ± {g.get('sd', 0):.2f}). Confidence: {fc['confidence']}"
-                             f"{' (no oil data today, based on recent months)' if fc.get('method', '').startswith('6-month') else ''}.")
+                             f"(≈ AED {g['predicted']:.2f} ± {g.get('sd', 0):.2f}). Confidence: {fc['confidence']}.")
                 sure = g.get("low", g["predicted"]) > g["now"]
                 lines.append(f"👉 {'Fill up' if sure else 'Leaning up: fill up'} before 1 {nm}"
                              f"{'' if sure else ' if it is easy'}. A full tank could cost ≈ AED {extra:.2f} more after.")
@@ -382,8 +436,12 @@ def fuel_message(user, today=None, fc=None, include_forecast=True):
                              f"A full tank could save ≈ AED {saved:.2f}.")
             else:
                 lines.append(f"\n➖ Forecast for {nm}: about the same. Confidence: {fc['confidence']}.")
+            if fc.get("method") and not fc["method"].startswith("Brent"):
+                lines.append(f"   Based on: {fc['method']}")
         elif include_forecast:
             lines.append("\n(Forecast unavailable right now: oil price data could not be loaded.)")
+        news = (fc or {}).get("news") if fc and "news" in fc else news_outlook(today)
+        lines += news_lines(news)
     if config.PUBLIC_BASE_URL:
         lines.append(f"📊 See your petrol chart: {config.PUBLIC_BASE_URL}/petrol?grade={grade}")
     if row.get(grade):
@@ -394,6 +452,17 @@ def fuel_message(user, today=None, fc=None, include_forecast=True):
         elif not user.get("cards"):
             lines.append("💳 Tell me your cards (e.g. 'cards FAB cashback, ADCB 365') and I'll pick the best one.")
     return "\n".join(lines)
+
+
+def news_lines(news, limit=3):
+    """'📰 What the news says' block with a link per source (Khaleej Times, Gulf News, WAM…)."""
+    if not news or not news.get("articles"):
+        return []
+    out = [f"\n📰 What the news says: {news['summary']}"]
+    for a in news["articles"][:limit]:
+        tag = " (official)" if a.get("official") else ""
+        out.append(f"• {a['source']}{tag}: {a['title']}\n  {a['url']}")
+    return out
 
 
 def run_daily(send, today=None, daily=None):

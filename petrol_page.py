@@ -38,6 +38,11 @@ details{margin-top:14px;background:var(--surface);border-radius:14px;padding:10p
 summary{cursor:pointer;color:var(--ink2)}table{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px}
 td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid)}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .foot{color:var(--ink2);font-size:12.5px;margin-top:12px}
+.news{margin-top:14px;background:var(--surface);border-radius:14px;padding:12px 14px;box-shadow:0 1px 3px rgba(19,40,74,.07)}
+.news h2{font-size:15px;margin:0 0 4px}.news .sum{margin:0 0 8px;color:var(--ink)}
+.news ul{list-style:none;margin:0;padding:0}.news li{border-top:1px solid var(--grid);padding:8px 0}
+.news a{color:var(--s1);text-decoration:none}.news .src{font-size:12px;color:var(--ink2)}
+.news .dir{display:inline-block;font-size:11px;border-radius:999px;padding:1px 8px;margin-left:6px;background:var(--sky);color:var(--ink)}
 </style></head><body>
 <header class="hero"><div class="in"><div class="brand">Wafir · fuel</div>
 <h1>UAE petrol prices</h1>
@@ -49,6 +54,7 @@ td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid)}td.num
   <div class="legend" id="legend"></div>
   <svg id="chart" role="img" aria-labelledby="chartTitle"><title id="chartTitle">Petrol price chart</title></svg>
 </div>
+<section class="news" id="news" hidden></section>
 <details><summary>Show the numbers as a table</summary><table id="table"></table></details>
 <p class="foot" id="foot"></p>
 </div><div class="tip" id="tip"></div>
@@ -142,10 +148,20 @@ function table(){let r=`<tr><th>Month</th><th class="num">${D.grade_name} (AED/L
 
 function foot(){const n=D.next;$("foot").textContent=
   `The ${D.window}-month moving average weights recent months more (this month ×${D.window} … oldest ×1); ± SD is the spread of those months' prices. `+
-  (n?`Forecast method: ${n.method}; ±1 SD = how far this method's estimates were from the real prices in the ${n.months_used} past months it learned from. `:"")
+  (n?`Forecast method: ${n.method}; `+(n.months_used>0?`±1 SD = how far this method's estimates were from the real prices in the ${n.months_used} past months it learned from. `
+     :(D.news&&D.news.fils_range?`the range is the news estimate (${D.news.fils_range[0]}–${D.news.fils_range[1]} fils a litre). `:`± = how much prices usually move in a month. `)):"")
   +"Gaps mean that month's official price isn't in Wafir yet. "+D.source+" Estimates, not guarantees. Updated "+D.generated+".";}
 
-function render(){filters();tiles();legend();chart();table();foot();}
+function news(){const el=$("news"),N=D.news;
+  if(!N||!N.articles||!N.articles.length){el.hidden=true;return;}
+  const word={down:"expects a cut",up:"expects a rise",same:"expects no change",announced:"price announced",unclear:"no clear call"};
+  const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  el.innerHTML=`<h2>📰 What the news says about ${esc(N.label)}</h2><p class="sum">${esc(N.summary)}</p><ul>`+
+    N.articles.map(a=>`<li><div class="src">${esc(a.source)}${a.official?" · official":""}<span class="dir">${esc(word[a.direction]||a.direction)}</span></div>`+
+      `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a></li>`).join("")+"</ul>";
+  el.hidden=false;}
+
+function render(){filters();tiles();legend();chart();news();table();foot();}
 async function load(grade){const r=await fetch("api/fuel?grade="+grade);D=await r.json();
   history.replaceState(null,"","?grade="+grade);render();}
 render();

@@ -698,3 +698,68 @@ def test_muse_gets_the_two_follow_up_questions():
     qs = wafir_api.NEXT_QUESTIONS
     assert "petrol" in qs[0]["question"] and "uae_fuel_outlook" in qs[0]["if_yes"]
     assert "credit card" in qs[1]["question"] and "my_card_wallet" in qs[1]["if_yes"]
+
+
+# ---------------- petrol: what trusted news says ----------------
+import fuel_news  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_live_news(monkeypatch):
+    """Tests never search the web for news."""
+    monkeypatch.setattr(fuel_news, "search_results", lambda q: [])
+
+# real headlines and summaries found on 29 Dec 2026 (Khaleej Times, Gulf News) plus an old article
+REAL = {
+    "khaleejtimes": [{"title": "UAE petrol prices: Will fuel become cheaper in January 2027?",
+                      "url": "https://khaleejtimes.com/business/uae-petrol-prices-will-fuel-become-cheaper-in-january-2027",
+                      "snippet": "Brent crude prices fell in December, potentially paving the way for lower petrol prices "
+                                 "in the country. Fuel prices are expected to ease in January 2027."}],
+    "gulfnews": [{"title": "UAE fuel prices for January 2027: Will petrol fall below Dh3?",
+                  "url": "https://gulfnews.com/business/markets/uae-fuel-prices-for-january-2027-will-petrol-fall-below-dh3-1.500795716",
+                  "snippet": "Lower crude prices strengthen prospects of a third monthly cut. A petrol price reduction "
+                             "of around 5 to 15 fils per litre is a possible January scenario."},
+                 {"title": "UAE petrol, diesel prices for January 2026 announced",
+                  "url": "https://gulfnews.com/business/energy/uae-petrol-diesel-prices-for-january-2026-announced-1.500393811",
+                  "snippet": "Prices for January 2026."}],
+    "other": [{"title": "Cheaper petrol in January 2027?", "url": "https://randomblog.example/petrol",
+               "snippet": "January 2027 fuel prices may drop."}],
+}
+
+
+def _fake_search(q):
+    if "khaleejtimes" in q:
+        return REAL["khaleejtimes"] + REAL["other"]
+    if "gulfnews" in q:
+        return REAL["gulfnews"]
+    return []
+
+
+def test_news_reads_trusted_sources_and_the_fils_estimate():
+    out = fuel_news.media_outlook("2027-01", search=_fake_search, use_cache=False)
+    assert [a["source"] for a in out["articles"]] == ["Khaleej Times", "Gulf News"]  # blog + old article dropped
+    assert all(a["direction"] == "down" for a in out["articles"])
+    assert out["consensus"] == "down" and out["fils_range"] == [5, 15]
+    assert "2 of 2 news sources expect a cut in January 2027, about 5–15 fils" in out["summary"]
+
+
+def test_news_estimate_drives_the_backup_forecast_and_message():
+    news = fuel_news.media_outlook("2027-01", search=_fake_search, use_cache=False)
+    today = dt.date(2026, 12, 29)
+    import unittest.mock as um
+    with um.patch.object(fuel, "forecast", return_value=None):
+        fc = fuel.forecast_or_fallback(today, news=news)
+    g = fc["grades"]["special95"]
+    assert g["now"] == 3.16 and g["predicted"] == 3.06 and (g["low"], g["high"]) == (3.01, 3.11)
+    assert g["direction"] == "down" and fc["method"].startswith("Trusted news estimate (Khaleej Times, Gulf News")
+    msg = fuel.fuel_message({"fuel_grade": "special95"}, today=today, fc=fc)
+    assert "📉 Forecast for Jan" in msg and "What the news says" in msg and "gulfnews.com" in msg
+
+
+def test_no_oil_and_no_news_means_no_change_not_a_wild_guess():
+    today = dt.date(2026, 12, 29)
+    import unittest.mock as um
+    with um.patch.object(fuel, "forecast", return_value=None):
+        fc = fuel.forecast_or_fallback(today, news={"consensus": "none", "articles": []})
+    g = fc["grades"]["special95"]
+    assert g["predicted"] == g["now"] and g["direction"] == "same" and fc["confidence"] == "low"

@@ -1,0 +1,170 @@
+"""What trusted UAE media and official sources say about next month's petrol prices.
+
+Searches Khaleej Times, Gulf News, The National and WAM (the UAE's official news agency) for
+articles about the coming month's fuel prices, keeps only articles from those sites that name
+that month, reads the expected direction from each headline and summary (plain word rules, no AI
+guessing), and pulls a "5 to 15 fils" style estimate when an article gives one.
+
+Every item keeps its source name and link so people can check it themselves.
+"""
+import re
+from urllib.parse import parse_qs, unquote, urlparse
+
+import requests
+
+import db
+
+SOURCES = {
+    "khaleejtimes.com": "Khaleej Times",
+    "gulfnews.com": "Gulf News",
+    "thenationalnews.com": "The National",
+    "wam.ae": "WAM (official UAE news agency)",
+    "moei.gov.ae": "UAE Ministry of Energy & Infrastructure",
+}
+OFFICIAL = {"wam.ae", "moei.gov.ae"}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0 Safari/537.36"}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
+DOWN = r"\b(cheaper|cut|cuts|fall|falls|drop|drops|lower|ease|eases|easing|reduc\w*|decrease\w*|declin\w*|dip|slash\w*)\b"
+UP = r"\b(rise|rises|rising|increase\w*|higher|hike\w*|jump\w*|costlier|surge\w*|climb\w*)\b"
+SAME = r"\b(unchanged|same|stable|steady|flat|no change)\b"
+FILS = re.compile(r"(\d{1,3})\s*(?:to|-|–|and)\s*(\d{1,3})\s*fils", re.I)
+ONE_FILS = re.compile(r"(\d{1,3})\s*fils", re.I)
+
+
+def _domain(url):
+    host = urlparse(url).netloc.lower()
+    for d in SOURCES:
+        if host == d or host.endswith("." + d):
+            return d
+    return None
+
+
+def _clean_url(href):
+    # DuckDuckGo wraps links as //duckduckgo.com/l/?uddg=<real url>
+    if "uddg=" in href:
+        q = parse_qs(urlparse(href).query).get("uddg")
+        if q:
+            return unquote(q[0])
+    return href if href.startswith("http") else "https:" + href if href.startswith("//") else href
+
+
+def search_results(query):
+    """[{title, url, snippet}] from DuckDuckGo, then Bing if that comes back empty."""
+    from bs4 import BeautifulSoup
+    out = []
+    try:
+        r = requests.post("https://html.duckduckgo.com/html/", data={"q": query}, headers=UA, timeout=20)
+        soup = BeautifulSoup(r.text, "html.parser")
+        for res in soup.select(".result")[:10]:
+            a = res.select_one("a.result__a")
+            if not a:
+                continue
+            snip = res.select_one(".result__snippet")
+            out.append({"title": a.get_text(" ", strip=True), "url": _clean_url(a.get("href", "")),
+                        "snippet": snip.get_text(" ", strip=True) if snip else ""})
+    except Exception:
+        pass
+    if not out:
+        try:
+            r = requests.get("https://www.bing.com/search", params={"q": query}, headers=UA, timeout=20)
+            soup = BeautifulSoup(r.text, "html.parser")
+            for res in soup.select("li.b_algo")[:10]:
+                a = res.select_one("h2 a")
+                if not a:
+                    continue
+                p = res.select_one("p")
+                out.append({"title": a.get_text(" ", strip=True), "url": a.get("href", ""),
+                            "snippet": p.get_text(" ", strip=True) if p else ""})
+        except Exception:
+            pass
+    return out
+
+
+def direction_of(text):
+    t = text.lower()
+    if re.search(r"\bannounced\b|\bwill cost\b|\bnew rates\b", t) and not re.search(r"\bwill\b.*\?", t):
+        kind = "announced"
+    else:
+        kind = None
+    down, up, same = (len(re.findall(p, t)) for p in (DOWN, UP, SAME))
+    if down > up and down >= same:
+        return kind or "down"
+    if up > down and up >= same:
+        return kind or "up"
+    if same:
+        return kind or "same"
+    return kind or "unclear"
+
+
+def fils_range(text):
+    m = FILS.search(text)
+    if m:
+        a, b = sorted((int(m.group(1)), int(m.group(2))))
+        if 0 < b <= 200:
+            return a, b
+    m = ONE_FILS.search(text)
+    if m and 0 < int(m.group(1)) <= 200:
+        v = int(m.group(1))
+        return v, v
+    return None
+
+
+def media_outlook(month, search=None, use_cache=True):
+    """month = 'YYYY-MM' being predicted. Returns
+    {"month", "label", "articles": [...], "consensus": "down|up|same|mixed|none", "fils_range": (a, b)|None,
+     "summary": text}."""
+    search = search or search_results
+    key = f"fuelnews|{month}"
+    if use_cache:
+        hit = db.cache_get(key, 6)
+        if hit is not None:
+            return hit
+    y, mm = month.split("-")
+    label = f"{MONTHS[int(mm) - 1]} {y}"
+    queries = [f"site:khaleejtimes.com UAE petrol prices {label}",
+               f"site:gulfnews.com UAE fuel prices {label}",
+               f"site:thenationalnews.com UAE petrol prices {label}",
+               f"site:wam.ae fuel prices {label}"]
+    seen, articles = set(), []
+    for q in queries:
+        for r in search(q):
+            d = _domain(r.get("url", ""))
+            text = f"{r.get('title', '')} {r.get('snippet', '')}"
+            if not d or r["url"] in seen:
+                continue
+            # must be about the month being predicted (e.g. "January 2027"), not an old article
+            if MONTHS[int(mm) - 1].lower() not in text.lower() or y not in text:
+                continue
+            seen.add(r["url"])
+            articles.append({"source": SOURCES[d], "official": d in OFFICIAL, "title": r.get("title", "").strip(),
+                             "url": r["url"], "direction": direction_of(text), "fils_range": fils_range(text)})
+    # one article per source keeps the summary balanced
+    by_source = {}
+    for a in articles:
+        by_source.setdefault(a["source"], a)
+    articles = list(by_source.values())[:5]
+
+    votes = [a["direction"] for a in articles if a["direction"] in ("down", "up", "same")]
+    if not votes:
+        consensus = "none"
+    else:
+        top = max(("down", "up", "same"), key=votes.count)
+        consensus = top if votes.count(top) > len(votes) / 2 else "mixed"
+    ranges = [a["fils_range"] for a in articles if a["fils_range"]]
+    rng = (min(r[0] for r in ranges), max(r[1] for r in ranges)) if ranges else None
+    words = {"down": "a cut", "up": "a rise", "same": "no change", "mixed": "mixed views"}
+    if consensus == "none":
+        summary = f"No trusted news forecasts for {label} yet."
+    else:
+        n = votes.count(consensus) if consensus != "mixed" else len(votes)
+        summary = (f"{n} of {len(articles)} news source{'s' if len(articles) != 1 else ''} expect "
+                   f"{words[consensus]} in {label}"
+                   + (f", about {rng[0]}–{rng[1]} fils a litre" if rng and consensus in ("down", "up") else "") + ".")
+    out = {"month": month, "label": label, "articles": articles, "consensus": consensus,
+           "fils_range": list(rng) if rng else None, "summary": summary}
+    if articles:
+        db.cache_set(key, out)
+    return out

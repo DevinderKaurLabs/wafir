@@ -355,6 +355,7 @@ def fuel_outlook(grade="special95", tank_litres=60, my_cards=""):
         "six_month_weighted_average": fuel.weighted_average(grade, month) if month else None,
         "forecast": fc,
         "reminder_for_muse": _reminder(fc, grade, float(tank_litres or 60), today),
+        "news": (fc or {}).get("news") or fuel.news_outlook(today),
         "dashboard": fuel.dashboard_data(grade, today, fc=fc),
         "dashboard_url": (f"{config.PUBLIC_BASE_URL}/petrol?grade={grade}" if config.PUBLIC_BASE_URL else None),
         "message": fuel.fuel_message(user, today=today, fc=fc),
