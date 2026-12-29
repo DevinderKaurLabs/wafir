@@ -763,3 +763,27 @@ def test_no_oil_and_no_news_means_no_change_not_a_wild_guess():
         fc = fuel.forecast_or_fallback(today, news={"consensus": "none", "articles": []})
     g = fc["grades"]["special95"]
     assert g["predicted"] == g["now"] and g["direction"] == "same" and fc["confidence"] == "low"
+
+
+def test_only_khaleej_times_gulf_news_and_government_sources_count():
+    def search(q):
+        return [{"title": "Petrol prices to drop in January 2027", "url": "https://www.thenationalnews.com/x",
+                 "snippet": "January 2027 cut"},
+                {"title": "UAE fuel prices for January 2027 announced", "url": "https://www.wam.ae/en/article/abc",
+                 "snippet": "Fuel Price Committee announces January 2027 prices"},
+                {"title": "Petrol to fall in January 2027", "url": "https://someblog.ae/p", "snippet": "January 2027"}]
+    out = fuel_news.media_outlook("2027-01", search=search, use_cache=False)
+    assert [(a["source"], a["official"]) for a in out["articles"]] == [("WAM (official UAE news agency)", True)]
+
+
+def test_official_prices_are_read_only_from_trusted_sources(monkeypatch):
+    import llm
+    blog = {"title": "January 2027 petrol prices: Super 98 Dh2.99, Special 95 Dh2.88", "url": "https://blog.example/p",
+            "snippet": "January 2027 Special 95 2.88 Super 98 2.99 E-Plus 2.80 diesel 3.90"}
+    monkeypatch.setattr(fuel_news, "search_results", lambda q: [blog])
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: {"found": True, "super98": 2.99, "special95": 2.88,
+                                                           "eplus91": 2.80, "diesel": 3.90})
+    assert fuel.fetch_announced("2027-01") is None  # a blog is never trusted, even with numbers
+    gn = {**blog, "url": "https://gulfnews.com/business/energy/january-2027-fuel-prices"}
+    monkeypatch.setattr(fuel_news, "search_results", lambda q: [gn])
+    assert fuel.fetch_announced("2027-01")["special95"] == 2.88

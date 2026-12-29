@@ -1,7 +1,7 @@
 """What trusted UAE media and official sources say about next month's petrol prices.
 
-Searches Khaleej Times, Gulf News, The National and WAM (the UAE's official news agency) for
-articles about the coming month's fuel prices, keeps only articles from those sites that name
+Rule (set by the owner): only Khaleej Times, Gulf News and UAE government sources count.
+Searches those sites for articles about the coming month's fuel prices, keeps only articles that name
 that month, reads the expected direction from each headline and summary (plain word rules, no AI
 guessing), and pulls a "5 to 15 fils" style estimate when an article gives one.
 
@@ -14,14 +14,40 @@ import requests
 
 import db
 
-SOURCES = {
+# The ONLY sources Wafir trusts for petrol news and official prices.
+MEDIA = {
     "khaleejtimes.com": "Khaleej Times",
     "gulfnews.com": "Gulf News",
-    "thenationalnews.com": "The National",
+}
+GOVERNMENT = {
     "wam.ae": "WAM (official UAE news agency)",
     "moei.gov.ae": "UAE Ministry of Energy & Infrastructure",
+    "u.ae": "UAE Government portal",
+    "mediaoffice.ae": "Dubai Media Office",
+    "adnocdistribution.ae": "ADNOC Distribution (government-owned)",
+    "enoc.com": "ENOC (Government of Dubai)",
 }
-OFFICIAL = {"wam.ae", "moei.gov.ae"}
+SOURCES = {**MEDIA, **GOVERNMENT}
+OFFICIAL = set(GOVERNMENT)
+
+
+def trusted_queries(topic):
+    """One site-restricted search per trusted source, media first."""
+    return [f"site:{d} {topic}" for d in ("khaleejtimes.com", "gulfnews.com", "wam.ae", "mediaoffice.ae",
+                                          "u.ae", "adnocdistribution.ae", "enoc.com")]
+
+
+def trusted_results(topic, search=None):
+    """Search results from trusted sources only: [{title, url, snippet, source, official}]."""
+    search = search or search_results
+    seen, out = set(), []
+    for q in trusted_queries(topic):
+        for r in search(q):
+            d = _domain(r.get("url", ""))
+            if d and r["url"] not in seen:
+                seen.add(r["url"])
+                out.append({**r, "source": SOURCES[d], "official": d in OFFICIAL})
+    return out
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/124.0 Safari/537.36"}
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -124,23 +150,14 @@ def media_outlook(month, search=None, use_cache=True):
             return hit
     y, mm = month.split("-")
     label = f"{MONTHS[int(mm) - 1]} {y}"
-    queries = [f"site:khaleejtimes.com UAE petrol prices {label}",
-               f"site:gulfnews.com UAE fuel prices {label}",
-               f"site:thenationalnews.com UAE petrol prices {label}",
-               f"site:wam.ae fuel prices {label}"]
-    seen, articles = set(), []
-    for q in queries:
-        for r in search(q):
-            d = _domain(r.get("url", ""))
-            text = f"{r.get('title', '')} {r.get('snippet', '')}"
-            if not d or r["url"] in seen:
-                continue
-            # must be about the month being predicted (e.g. "January 2027"), not an old article
-            if MONTHS[int(mm) - 1].lower() not in text.lower() or y not in text:
-                continue
-            seen.add(r["url"])
-            articles.append({"source": SOURCES[d], "official": d in OFFICIAL, "title": r.get("title", "").strip(),
-                             "url": r["url"], "direction": direction_of(text), "fils_range": fils_range(text)})
+    articles = []
+    for r in trusted_results(f"UAE petrol fuel prices {label}", search=search):
+        text = f"{r.get('title', '')} {r.get('snippet', '')}"
+        # must be about the month being predicted (e.g. "January 2027"), not an old article
+        if MONTHS[int(mm) - 1].lower() not in text.lower() or y not in text:
+            continue
+        articles.append({"source": r["source"], "official": r["official"], "title": r.get("title", "").strip(),
+                         "url": r["url"], "direction": direction_of(text), "fils_range": fils_range(text)})
     # one article per source keeps the summary balanced
     by_source = {}
     for a in articles:

@@ -307,7 +307,7 @@ def dashboard_data(grade="special95", today=None, fc=None, window=6):
         "news": news,
         "generated": today.isoformat(),
         "source": ("UAE Fuel Price Committee monthly prices (via official announcements); Brent crude from "
-                   "Yahoo Finance/Stooq; news forecasts from Khaleej Times, Gulf News, The National and WAM."),
+                   "Yahoo Finance/Stooq; news only from Khaleej Times, Gulf News and UAE government sources (WAM, Ministry of Energy, Dubai Media Office, ADNOC, ENOC)."),
     }
 
 
@@ -356,11 +356,14 @@ def _valid(p):
 
 
 def fetch_announced(month):
-    """Find the official prices for `month` (YYYY-MM) from news snippets. Returns dict or None."""
+    """Find the official prices for `month` (YYYY-MM). Only Khaleej Times, Gulf News and UAE
+    government sources are read (see fuel_news.SOURCES). Returns dict or None."""
+    import fuel_news
     import llm
     label = month_label(month)
-    snippets = _search_snippets(f"UAE petrol diesel prices {label} announced Super 98 Special 95")
-    snippets = [s for s in snippets if calendar.month_name[int(month[5:])] in s]
+    found = fuel_news.trusted_results(f"UAE petrol diesel prices {label} announced Super 98 Special 95")
+    found = [r for r in found if calendar.month_name[int(month[5:])] in f"{r['title']} {r['snippet']}"]
+    snippets = [f"{r['source']}: {r['title']}. {r['snippet']}" for r in found]
     if not snippets:
         return None
     data = llm.chat_json(EXTRACT_SYSTEM, f"Requested month: {label}\n\n" + "\n\n".join(snippets)[:9000],
@@ -378,7 +381,7 @@ def fetch_announced(month):
     if prices["special95"] is None:
         return None
     db.fuel_upsert(month, prices["super98"], prices["special95"], prices["eplus91"], prices["diesel"],
-                   "news-search")
+                   ", ".join(sorted({r["source"] for r in found}))[:120])
     return prices
 
 
