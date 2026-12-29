@@ -141,11 +141,10 @@ def cmd_fuel(args):
         nxt = fuel.add_months(m, 1)
         label = fuel_news.MONTHS[int(nxt[5:]) - 1] + " " + nxt[:4]
         print(f"Searching Khaleej Times, Gulf News and government sources for {label} …")
-        for q in fuel_news.trusted_queries(f"UAE petrol fuel prices {label}"):
-            res = fuel_news.search_results(q)
-            print(f"  {q}: {len(res)} results")
-            for r in res[:3]:
-                print(f"     - {r['title'][:90]}  {r['url'][:90]}")
+        found = fuel_news.trusted_results(f"UAE petrol fuel prices {label}")
+        print(f"  {len(found)} articles from trusted sources")
+        for r in found[:8]:
+            print(f"     - {r['source']}: {r['title'][:90]}")
         out = fuel_news.media_outlook(nxt, use_cache=False)
         print("\nUsed:", out["summary"])
         for a in out["articles"]:

@@ -821,3 +821,29 @@ def test_trusted_news_has_the_final_say_when_the_oil_model_disagrees():
     g = fc["grades"]["special95"]
     assert g["direction"] == "down" and g["predicted"] == 3.06
     assert "oil-price model said up, news preferred" in fc["method"]
+
+
+GN_RSS = """<?xml version="1.0"?><rss><channel>
+<item><title>UAE petrol prices: Will fuel become cheaper in January 2027? - Khaleej Times</title>
+<link>https://news.google.com/rss/articles/CBMiKT1</link><pubDate>Mon, 28 Dec 2026 08:00:00 GMT</pubDate>
+<description>&lt;a href="x"&gt;Prices could drop 5 to 15 fils&lt;/a&gt;</description>
+<source url="https://www.khaleejtimes.com">Khaleej Times</source></item>
+<item><title>Petrol price prediction January 2027 - Some Blog</title>
+<link>https://news.google.com/rss/articles/CBMiKT2</link>
+<source url="https://someblog.com">Some Blog</source></item>
+</channel></rss>"""
+
+
+def test_google_news_results_keep_only_trusted_publishers():
+    items = fuel_news.parse_google_news(GN_RSS)
+    assert items[0]["title"] == "UAE petrol prices: Will fuel become cheaper in January 2027?"
+    assert items[0]["url"].startswith("https://news.google.com/") and "drop 5 to 15 fils" in items[0]["snippet"]
+    found = fuel_news.trusted_results("UAE petrol January 2027", search=lambda q: items)
+    assert [r["source"] for r in found] == ["Khaleej Times"]
+
+
+def test_bing_wrapped_links_are_unwrapped():
+    import base64
+    real = "https://gulfnews.com/business/uae-fuel-prices-january-2027"
+    href = "https://www.bing.com/ck/a?!&&p=abc&u=a1" + base64.urlsafe_b64encode(real.encode()).decode().rstrip("=")
+    assert fuel_news._bing_url(href) == real

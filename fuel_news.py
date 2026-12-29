@@ -7,6 +7,7 @@ guessing), and pulls a "5 to 15 fils" style estimate when an article gives one.
 
 Every item keeps its source name and link so people can check it themselves.
 """
+import base64
 import re
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -43,7 +44,7 @@ def trusted_results(topic, search=None):
     seen, out = set(), []
     for q in trusted_queries(topic):
         for r in search(q):
-            d = _domain(r.get("url", ""))
+            d = _domain(r.get("site") or r.get("url", ""))
             if d and r["url"] not in seen:
                 seen.add(r["url"])
                 out.append({**r, "source": SOURCES[d], "official": d in OFFICIAL})
@@ -77,22 +78,69 @@ def _clean_url(href):
     return href if href.startswith("http") else "https:" + href if href.startswith("//") else href
 
 
+def _bing_url(href):
+    """Bing wraps links as bing.com/ck/a?...&u=a1<base64 of the real url>."""
+    if "bing.com/ck/a" in href:
+        u = parse_qs(urlparse(href).query).get("u", [""])[0]
+        if u.startswith("a1"):
+            try:
+                b = u[2:]
+                return base64.urlsafe_b64decode(b + "=" * (-len(b) % 4)).decode("utf-8", "ignore")
+            except Exception:
+                pass
+    return href
+
+
+def parse_google_news(xml_text):
+    """Google News RSS -> [{title, url, snippet, site, date}]. 'site' is the publisher's own address."""
+    import xml.etree.ElementTree as ET
+    from bs4 import BeautifulSoup
+    try:
+        root = ET.fromstring(xml_text.strip().encode("utf-8"))
+    except ET.ParseError:
+        return []
+    out = []
+    for it in root.iter("item"):
+        src = it.find("source")
+        name = (src.text or "").strip() if src is not None else ""
+        title = (it.findtext("title") or "").strip()
+        if name and title.endswith(" - " + name):
+            title = title[: -len(name) - 3]
+        desc = it.findtext("description") or ""
+        out.append({"title": title, "url": (it.findtext("link") or "").strip(),
+                    "snippet": BeautifulSoup(desc, "html.parser").get_text(" ", strip=True),
+                    "site": src.get("url", "") if src is not None else "",
+                    "date": (it.findtext("pubDate") or "").strip()})
+        if len(out) >= 15:
+            break
+    return out
+
+
 def search_results(query):
-    """[{title, url, snippet}] from DuckDuckGo, then Bing if that comes back empty."""
+    """[{title, url, snippet, site}] from Google News, then DuckDuckGo, then Bing.
+    Google News comes first: it searches news sites directly and names each article's publisher."""
     from bs4 import BeautifulSoup
     out = []
     try:
-        r = requests.post("https://html.duckduckgo.com/html/", data={"q": query}, headers=UA, timeout=20)
-        soup = BeautifulSoup(r.text, "html.parser")
-        for res in soup.select(".result")[:10]:
-            a = res.select_one("a.result__a")
-            if not a:
-                continue
-            snip = res.select_one(".result__snippet")
-            out.append({"title": a.get_text(" ", strip=True), "url": _clean_url(a.get("href", "")),
-                        "snippet": snip.get_text(" ", strip=True) if snip else ""})
+        r = requests.get("https://news.google.com/rss/search",
+                         params={"q": query, "hl": "en-AE", "gl": "AE", "ceid": "AE:en"}, headers=UA, timeout=20)
+        if r.ok:
+            out = parse_google_news(r.text)
     except Exception:
         pass
+    if not out:
+        try:
+            r = requests.post("https://html.duckduckgo.com/html/", data={"q": query}, headers=UA, timeout=20)
+            soup = BeautifulSoup(r.text, "html.parser")
+            for res in soup.select(".result")[:10]:
+                a = res.select_one("a.result__a")
+                if not a:
+                    continue
+                snip = res.select_one(".result__snippet")
+                out.append({"title": a.get_text(" ", strip=True), "url": _clean_url(a.get("href", "")),
+                            "snippet": snip.get_text(" ", strip=True) if snip else ""})
+        except Exception:
+            pass
     if not out:
         try:
             r = requests.get("https://www.bing.com/search", params={"q": query}, headers=UA, timeout=20)
@@ -102,7 +150,7 @@ def search_results(query):
                 if not a:
                     continue
                 p = res.select_one("p")
-                out.append({"title": a.get_text(" ", strip=True), "url": a.get("href", ""),
+                out.append({"title": a.get_text(" ", strip=True), "url": _bing_url(a.get("href", "")),
                             "snippet": p.get_text(" ", strip=True) if p else ""})
         except Exception:
             pass
