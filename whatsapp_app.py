@@ -83,7 +83,7 @@ def inbound():
     body = f.get("Body", "")
     media_url = f.get("MediaUrl0") if int(f.get("NumMedia", "0") or 0) > 0 else None
     media_type = f.get("MediaContentType0")
-    log.info("<- %s: %s%s", mask(phone), body[:120], " [voice note]" if media_url else "")
+    log.info("<- %s: %s%s", mask(phone), body[:120], f" [{(media_type or "media").split("/")[0]}]" if media_url else "")
     executor.submit(_job, phone, body, media_url, media_type, f.get("ProfileName"))
     return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>', 200, {"Content-Type": "application/xml"}
 

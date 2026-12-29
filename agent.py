@@ -67,6 +67,7 @@ class Agent:
         self.match_fn = match_fn or matcher.match_item
         self.parse_fn = parse_fn or llm.parse_list
         self.transcribe_fn = transcribe_fn
+        self.photo_fn = None
 
     # ---------- helpers ----------
     def reply(self, user, text):
@@ -85,6 +86,13 @@ class Agent:
                 if not text:
                     return
                 from_voice = True
+            elif media_url and (media_type or "").startswith("image"):
+                caption = (text or "").strip()
+                text = self._photo(user, media_url, media_type)
+                if not text:
+                    return
+                if caption:
+                    text = f"{text}, {caption}"
             self._route(user, (text or "").strip(), from_voice)
         except llm.LLMNotConfigured as e:
             self.send(phone, f"⚠️ Setup needed: {e}")
@@ -108,6 +116,20 @@ class Agent:
             db.update_user(user["phone"], lang=lang)
             user["lang"] = lang
         self.send(user["phone"], f"🎙️ I heard: “{text}”")
+        return text
+
+    def _photo(self, user, media_url, media_type):
+        """A photo of a list (even handwritten on paper) becomes a typed list."""
+        if not self.photo_fn:
+            import photo
+            self.photo_fn = lambda url: photo.read_list_from_url(url, media_type or "image/jpeg")
+        self.reply(user, "📷 Reading your list…")
+        text = self.photo_fn(media_url)
+        if not text:
+            self.reply(user, "I couldn't read a shopping list in that photo. Please try a clearer photo, "
+                             "type the list, or send a voice note.")
+            return None
+        self.send(user["phone"], f"📷 I read: “{text}”")
         return text
 
     def _card_check(self, user, text):

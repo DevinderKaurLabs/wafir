@@ -6,7 +6,7 @@ from stores import store_name
 
 HELP = """👋 Salaam! I'm *Wafir*. I find the cheapest place to buy your groceries in the UAE.
 
-🛒 Send your list as a message or a *voice note*, in any language.
+🛒 Send your list as a message, a *voice note*, or a *photo* of your handwritten list, in any language.
    e.g. "milk 2 litre, 30 eggs, basmati rice 5 kg"
 
 Other things you can say:

@@ -847,3 +847,29 @@ def test_bing_wrapped_links_are_unwrapped():
     real = "https://gulfnews.com/business/uae-fuel-prices-january-2027"
     href = "https://www.bing.com/ck/a?!&&p=abc&u=a1" + base64.urlsafe_b64encode(real.encode()).decode().rstrip("=")
     assert fuel_news._bing_url(href) == real
+
+
+def test_photo_of_handwritten_list(monkeypatch):
+    out = []
+    a = make_agent(monkeypatch, out)
+    a.photo_fn = lambda url: "milk 2L, eggs 30"
+    a.handle("+971505555555", "", media_url="https://api.twilio.com/img", media_type="image/jpeg")
+    assert any("I read" in t for _, t in out)
+    assert "Your cheapest cart" in out[-1][1]
+
+
+def test_photo_without_a_list(monkeypatch):
+    out = []
+    a = make_agent(monkeypatch, out)
+    a.photo_fn = lambda url: ""
+    a.handle("+971505555556", "", media_url="https://api.twilio.com/img", media_type="image/png")
+    assert "couldn't read a shopping list" in out[-1][1]
+
+
+def test_photo_reader_ignores_none_and_keeps_first_line(monkeypatch):
+    import photo
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "k"); monkeypatch.setattr(config, "GROQ_API_KEY", "")
+    monkeypatch.setattr(photo, "_ask", lambda *a, **k: "NONE")
+    assert photo.read_list_from_bytes(b"x") == ""
+    monkeypatch.setattr(photo, "_ask", lambda *a, **k: "milk 2L, eggs 30\n(read from photo)")
+    assert photo.read_list_from_bytes(b"x") == "milk 2L, eggs 30"
