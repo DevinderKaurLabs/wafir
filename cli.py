@@ -9,6 +9,7 @@
   python cli.py fuel                          # prices + forecast
   python cli.py fuel --backfill               # fill missing past months from official announcements
   python cli.py fuel --run-alerts             # run the daily alert job now (prints instead of sending)
+  python cli.py fuel --news                   # what Khaleej Times / Gulf News / government sources say
   python cli.py card --store lulu --amount 200 --cards "FAB cashback, lulu 247"
 """
 import argparse
@@ -134,9 +135,28 @@ def cmd_fuel(args):
         db.update_user(args.phone)  # make sure test user exists with alerts on
         print("Actions:", fuel.run_daily(printer))
         return
-    fc = fuel.forecast()
-    if fc:
-        print("Forecast detail:", json.dumps(fc, indent=1))
+    if args.news:
+        import fuel_news
+        m, _ = fuel.current_prices(fuel.today_dubai())
+        nxt = fuel.add_months(m, 1)
+        label = fuel_news.MONTHS[int(nxt[5:]) - 1] + " " + nxt[:4]
+        print(f"Searching Khaleej Times, Gulf News and government sources for {label} …")
+        for q in fuel_news.trusted_queries(f"UAE petrol fuel prices {label}"):
+            res = fuel_news.search_results(q)
+            print(f"  {q}: {len(res)} results")
+            for r in res[:3]:
+                print(f"     - {r['title'][:90]}  {r['url'][:90]}")
+        out = fuel_news.media_outlook(nxt, use_cache=False)
+        print("\nUsed:", out["summary"])
+        for a in out["articles"]:
+            print(f"  {a['source']}: {a['direction']} {a['fils_range'] or ''} {a['url']}")
+        return
+    oil = fuel.forecast()
+    if oil:
+        print("Oil-price model:", {g: v["predicted"] for g, v in oil["grades"].items()},
+              "Brent this month", oil["brent_mtd"], "last month", oil.get("brent_last_month"))
+    fc = fuel.forecast_or_fallback()
+    print("Final forecast method:", (fc or {}).get("method"))
     print("\n" + fuel.fuel_message(db.get_user(args.phone), fc=fc))
 
 
@@ -163,7 +183,9 @@ def main():
     c = sub.add_parser("compare"); c.add_argument("text"); c.set_defaults(fn=cmd_compare)
     ch = sub.add_parser("chat"); ch.set_defaults(fn=cmd_chat)
     f = sub.add_parser("fuel"); f.add_argument("--backfill", action="store_true")
-    f.add_argument("--run-alerts", action="store_true"); f.set_defaults(fn=cmd_fuel)
+    f.add_argument("--run-alerts", action="store_true")
+    f.add_argument("--news", action="store_true", help="show what Khaleej Times / Gulf News / government searches find")
+    f.set_defaults(fn=cmd_fuel)
     k = sub.add_parser("card"); k.add_argument("--store", default="lulu"); k.add_argument("--amount", type=float, default=200)
     k.add_argument("--cards", default="FAB cashback, ADCB 365, lulu 247"); k.add_argument("--category", default="grocery")
     k.set_defaults(fn=cmd_card)

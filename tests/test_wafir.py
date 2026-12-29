@@ -787,3 +787,37 @@ def test_official_prices_are_read_only_from_trusted_sources(monkeypatch):
     gn = {**blog, "url": "https://gulfnews.com/business/energy/january-2027-fuel-prices"}
     monkeypatch.setattr(fuel_news, "search_results", lambda q: [gn])
     assert fuel.fetch_announced("2027-01")["special95"] == 2.88
+
+
+def _daily(months):
+    """Fake Brent closes: {'2026-11': 95.0, ...} -> [(date, close), ...] (3 days a month)."""
+    out = []
+    for m, v in months.items():
+        y, mm = map(int, m.split("-"))
+        out += [(dt.date(y, mm, d), v) for d in (3, 10, 17)]
+    return out
+
+
+def test_oil_model_follows_the_change_in_oil_not_old_price_levels():
+    # oil fell from November to December, so January petrol should fall (her 29 Dec case)
+    daily = _daily({"2026-08": 80.0, "2026-09": 112.0, "2026-10": 107.0, "2026-11": 94.8, "2026-12": 90.0})
+    fc = fuel.forecast(dt.date(2026, 12, 29), daily=daily)
+    g = fc["grades"]["special95"]
+    assert g["predicted"] < g["now"] == 3.16
+    # even with history that doesn't fit, falling oil still means falling petrol
+    messy = _daily({"2026-08": 70.0, "2026-09": 75.0, "2026-10": 82.0, "2026-11": 94.8, "2026-12": 90.0})
+    g2 = fuel.forecast(dt.date(2026, 12, 29), daily=messy)["grades"]["special95"]
+    assert g2["predicted"] < 3.16
+
+
+def test_trusted_news_has_the_final_say_when_the_oil_model_disagrees():
+    news = fuel_news.media_outlook("2027-01", search=_fake_search, use_cache=False)
+    up = {"for_month": "2027-01", "based_on": "2026-12", "confidence": "high", "method": "Oil price change",
+          "grades": {"special95": {"now": 3.16, "predicted": 3.43, "direction": "up", "change_pct": 8.5,
+                                   "sd": 0.3, "low": 3.13, "high": 3.73, "months_used": 5}}}
+    import unittest.mock as um
+    with um.patch.object(fuel, "forecast", return_value=up):
+        fc = fuel.forecast_or_fallback(dt.date(2026, 12, 29), news=news)
+    g = fc["grades"]["special95"]
+    assert g["direction"] == "down" and g["predicted"] == 3.06
+    assert "oil-price model said up, news preferred" in fc["method"]

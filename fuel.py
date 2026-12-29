@@ -160,27 +160,41 @@ def forecast(today=None, daily=None):
     h = history()
     result = {"for_month": add_months(cur_month, 1), "based_on": cur_month,
               "brent_mtd": mtd_avg, "brent_days": mtd_days, "grades": {}}
+    # Change model: next month's price = this month's price + slope x (change in monthly oil price).
+    # Each month's pump price follows the PREVIOUS month's Brent average, so a month's price change
+    # pairs with the change between the two Brent months before it. Working with changes (not
+    # levels) keeps one unusual month from dragging the forecast the wrong way.
+    prev_brent = brent.get(add_months(this_month, -1))
     for g in GRADES:
-        xs, ys = [], []
-        for m, row in h.items():
-            prev = add_months(m, -1)
-            if row.get(g) and prev in brent and prev != this_month:
-                xs.append(brent[prev][0])
-                ys.append(row[g])
-        if len(xs) < 2 or not cur.get(g):
+        if not cur.get(g) or not prev_brent:
             continue
-        a, b = _fit(xs, ys)
-        pred = round(a + b * mtd_avg, 2)
+        dxs, dys = [], []
+        for m in sorted(h):
+            p = add_months(m, -1)
+            b1, b2 = add_months(m, -1), add_months(m, -2)
+            if (h[m].get(g) and h.get(p, {}).get(g) and b1 in brent and b2 in brent
+                    and b1 != this_month):
+                dxs.append(brent[b1][0] - brent[b2][0])
+                dys.append(h[m][g] - h[p][g])
+        if len(dxs) >= 3 and sum(x * x for x in dxs) > 0:
+            slope = sum(x * y for x, y in zip(dxs, dys)) / sum(x * x for x in dxs)
+            resid = [y - slope * x for x, y in zip(dxs, dys)]
+            sd = round(math.sqrt(sum(r * r for r in resid) / max(1, len(resid) - 1)), 2)
+        else:
+            # too little history: about 1% of the pump price per 1% move in oil
+            slope = cur[g] / prev_brent[0]
+            sd = _typical_monthly_move(g)
+        if slope <= 0:
+            # history too noisy to trust: oil up never means petrol down, so assume ~1% per 1% in oil
+            slope = cur[g] / prev_brent[0]
+        pred = round(cur[g] + slope * (mtd_avg - prev_brent[0]), 2)
         change = (pred - cur[g]) / cur[g]
-        # ± spread: how far the model's fitted prices were from the real ones in past months
-        resid = [y - (a + b * x) for x, y in zip(xs, ys)]
-        dof = max(1, len(resid) - (2 if a else 1))
-        sd = round(math.sqrt(sum(r * r for r in resid) / dof), 2)
         result["grades"][g] = {"now": cur[g], "predicted": pred, "change_pct": round(change * 100, 1),
                                "direction": "up" if change > 0.015 else "down" if change < -0.015 else "same",
                                "sd": sd, "low": round(pred - sd, 2), "high": round(pred + sd, 2),
-                               "months_used": len(xs)}
-    result["method"] = "Brent crude link (last month's oil price → this month's UAE price)"
+                               "months_used": len(dxs)}
+    result["brent_last_month"] = prev_brent[0] if prev_brent else None
+    result["method"] = "Oil price change (Brent this month vs last month)"
     day = today.day
     result["confidence"] = "low" if day < 10 else "medium" if day < 20 else "high"
     return result if result["grades"] else None
@@ -227,51 +241,65 @@ def _typical_monthly_move(grade):
     return round(statistics.pstdev(diffs), 2) if len(diffs) >= 2 else 0.1
 
 
-def forecast_or_fallback(today=None, news=None):
-    """Oil-based forecast when oil data loads. Otherwise:
-    1) trusted news estimate (e.g. Gulf News "5 to 15 fils" cut), or
-    2) "same as this month" ± how much prices usually move in a month.
-    (The old 6-month-average fallback pointed the wrong way after sharp drops, so it is gone.)"""
-    today = today or today_dubai()
-    fc = forecast(today)
-    if fc:
-        return fc
-    m, row = current_prices(today)
-    if not m or not row:
-        return None
-    news = news if news is not None else news_outlook(today)
-    use_news = bool(news and news.get("consensus") in ("down", "up", "same"))
+def _news_grades(row, news):
+    """Next month per grade from a trusted news estimate (e.g. Gulf News '5 to 15 fils' cut)."""
     grades = {}
     for g in GRADES:
         now = row.get(g)
         if not now:
             continue
-        sd = _typical_monthly_move(g)
-        if use_news and news.get("fils_range") and news["consensus"] in ("down", "up"):
+        if news.get("fils_range") and news["consensus"] in ("down", "up"):
             lo_f, hi_f = news["fils_range"]
             sign = -1 if news["consensus"] == "down" else 1
             pred = round(now + sign * (lo_f + hi_f) / 200, 2)
             low, high = sorted((round(now + sign * lo_f / 100, 2), round(now + sign * hi_f / 100, 2)))
             spread = round((high - low) / 2, 2)
         else:
-            pred, spread = now, sd
-            low, high = round(now - sd, 2), round(now + sd, 2)
+            sd = _typical_monthly_move(g)
+            pred, spread, low, high = now, sd, round(now - sd, 2), round(now + sd, 2)
         change = (pred - now) / now
-        direction = (news["consensus"] if use_news
-                     else "up" if change > 0.015 else "down" if change < -0.015 else "same")
         grades[g] = {"now": now, "predicted": pred, "sd": spread, "low": low, "high": high,
-                     "change_pct": round(change * 100, 1), "direction": direction, "months_used": 0}
-    if not grades:
+                     "change_pct": round(change * 100, 1), "direction": news["consensus"], "months_used": 0}
+    return grades
+
+
+def forecast_or_fallback(today=None, news=None):
+    """Next month's forecast. Khaleej Times, Gulf News and UAE government sources have the final say:
+    - oil model agrees with them -> oil model numbers, marked "agrees with ..."
+    - they disagree, or no oil data -> their estimate, with the oil model mentioned
+    - no trusted news yet -> oil model; with no oil data either, "about the same" (low confidence)."""
+    today = today or today_dubai()
+    m, row = current_prices(today)
+    if not m or not row:
         return None
-    if use_news:
-        names = ", ".join(a["source"] for a in news["articles"][:3])
-        method = f"Trusted news estimate ({names})" + ("" if news.get("fils_range") else ", no figure given")
-        conf = "medium" if len(news["articles"]) >= 2 else "low"
-    else:
-        method = "No change expected yet (oil data and news forecasts unavailable)"
-        conf = "low"
-    return {"for_month": add_months(m, 1), "based_on": m, "grades": grades, "confidence": conf,
-            "method": method, "news": news}
+    fc = forecast(today)
+    news = news if news is not None else news_outlook(today)
+    has_news = bool(news and news.get("consensus") in ("down", "up", "same"))
+    names = ", ".join(a["source"] for a in (news or {}).get("articles", [])[:3])
+    if fc:
+        fc["news"] = news
+        if not has_news:
+            return fc
+        oil_dir = (fc["grades"].get("special95") or next(iter(fc["grades"].values())))["direction"]
+        if oil_dir == news["consensus"]:
+            fc["method"] += f" · agrees with {names}"
+            return fc
+    if has_news:
+        out = {"for_month": add_months(m, 1), "based_on": m, "grades": _news_grades(row, news),
+               "confidence": "medium" if len(news["articles"]) >= 2 else "low", "news": news,
+               "method": f"Trusted news estimate ({names})" + ("" if news.get("fils_range") else ", no figure given")}
+        if fc:
+            oil = fc["grades"].get("special95") or next(iter(fc["grades"].values()))
+            out["method"] += f" · oil-price model said {oil['direction']}, news preferred"
+        return out
+    grades = {}
+    for g in GRADES:
+        if row.get(g):
+            sd = _typical_monthly_move(g)
+            grades[g] = {"now": row[g], "predicted": row[g], "sd": sd, "low": round(row[g] - sd, 2),
+                         "high": round(row[g] + sd, 2), "change_pct": 0.0, "direction": "same", "months_used": 0}
+    return {"for_month": add_months(m, 1), "based_on": m, "grades": grades, "confidence": "low", "news": news,
+            "method": "No change expected yet (oil data and trusted news forecasts unavailable)"}
 
 
 def dashboard_data(grade="special95", today=None, fc=None, window=6):
@@ -439,12 +467,12 @@ def fuel_message(user, today=None, fc=None, include_forecast=True):
                              f"A full tank could save ≈ AED {saved:.2f}.")
             else:
                 lines.append(f"\n➖ Forecast for {nm}: about the same. Confidence: {fc['confidence']}.")
-            if fc.get("method") and not fc["method"].startswith("Brent"):
+            if fc.get("method"):
                 lines.append(f"   Based on: {fc['method']}")
         elif include_forecast:
             lines.append("\n(Forecast unavailable right now: oil price data could not be loaded.)")
         news = (fc or {}).get("news") if fc and "news" in fc else news_outlook(today)
-        lines += news_lines(news)
+        lines += news_lines(news) or ["\n📰 No Khaleej Times, Gulf News or government forecast for next month yet."]
     if config.PUBLIC_BASE_URL:
         lines.append(f"📊 See your petrol chart: {config.PUBLIC_BASE_URL}/petrol?grade={grade}")
     if row.get(grade):
