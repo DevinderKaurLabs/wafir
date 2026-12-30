@@ -20,6 +20,7 @@ def data():
         "commit": (os.getenv("RENDER_GIT_COMMIT") or "")[:7],
         "uptime": f"{up // 3600} h {up % 3600 // 60} min",
         "database": "Supabase Postgres" if db.is_postgres() else "local SQLite file",
+        "database_note": db.FALLBACK_REASON,
         "memory": db.stats(),
         "ai_models": chain, "last_model": llm.last_used(),
         "stores": config.STORES, "price_memory_hours": config.CACHE_HOURS,
@@ -50,6 +51,7 @@ table{{width:100%;border-collapse:collapse}}td{{padding:8px 6px;border-top:1px s
 td.s{{font-weight:700;color:#7d2ae8;white-space:nowrap}}td:first-child{{color:#6b6585;white-space:nowrap}}</style></head><body>
 <header><h1>Wafir backend</h1><p>Running on {e(d['host'])}{(' · version ' + e(d['commit'])) if d['commit'] else ''} · up {e(d['uptime'])} · refreshes every 5 s</p></header>
 <main><div class=g><div class=t><b>{e(d['database'])}</b><span>agent memory</span></div>{tiles}</div>
+{('<div class=c style="border:2px solid #c2187a"><b>' + e(d['database_note']) + '</b></div>') if d['database_note'] else ''}
 <div class=c><h2>AI models, in order of use</h2><ul>{models}</ul><p>Last answer from: <b>{e(d['last_model'] or '–')}</b></p></div>
 <div class=c><h2>Live agent steps</h2><table>{rows}</table></div>
 <p style="color:#6b6585">Stores: {e(', '.join(d['stores']))}. Prices are remembered for {d['price_memory_hours']:g} hours and shared by every user. No phone numbers or personal data are shown here.</p>

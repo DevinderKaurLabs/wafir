@@ -83,12 +83,29 @@ def _user_columns(c):
 
 
 _conn = None
+FALLBACK_REASON = ""  # set when DATABASE_URL was given but Postgres could not be reached
+
+
+def _first_connect():
+    """Connect; if Supabase can't be reached, keep the agent running on the local file and say why.
+    The error text is not logged: it can contain parts of the connection string (the password)."""
+    global FALLBACK_REASON
+    if not is_postgres():
+        return connect()
+    try:
+        return connect()
+    except Exception as e:
+        FALLBACK_REASON = ("Supabase connection failed (%s). Check DATABASE_URL: use the Session pooler "
+                           "string, and a password with letters and numbers only." % type(e).__name__)
+        log.error(FALLBACK_REASON + " Using the local database file for now.")
+        config.DATABASE_URL = ""
+        return connect()
 
 
 def conn():
     global _conn
     if _conn is None:
-        _conn = connect()
+        _conn = _first_connect()
         cols = _user_columns(_conn)
         if cols and "uid" not in cols:  # database from the earlier version with plain phone numbers
             log.warning("Old database with plain phone numbers found: removing it and starting fresh.")

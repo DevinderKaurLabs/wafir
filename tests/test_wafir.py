@@ -885,3 +885,15 @@ def test_status_page_shows_backend_steps_without_phone_numbers(monkeypatch):
     page = status_page.render()
     assert "Wafir backend" in page and "Live agent steps" in page
     assert "971507777777" not in page and "7777777" not in page
+
+
+def test_bad_supabase_url_falls_back_without_logging_the_password(monkeypatch, caplog, tmp_path):
+    import importlib
+    db.reset_for_tests(tmp_path / "f.db")
+    monkeypatch.setattr(config, "DATABASE_URL", "postgresql://postgres.x:secret@212191@nohost.invalid:5432/postgres")
+    monkeypatch.setattr(db, "FALLBACK_REASON", "")
+    monkeypatch.setattr(db, "_conn", None)
+    with caplog.at_level("ERROR"):
+        db.conn()
+    assert not db.is_postgres() and "Supabase connection failed" in db.FALLBACK_REASON
+    assert "secret" not in caplog.text and "212191" not in caplog.text
