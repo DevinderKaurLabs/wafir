@@ -869,6 +869,7 @@ def test_photo_without_a_list(monkeypatch):
 def test_photo_reader_ignores_none_and_keeps_first_line(monkeypatch):
     import photo
     monkeypatch.setattr(config, "GEMINI_API_KEY", "k"); monkeypatch.setattr(config, "GROQ_API_KEY", "")
+    monkeypatch.setattr(photo, "_gemini_model", lambda: "gemini-test")
     monkeypatch.setattr(photo, "_ask", lambda *a, **k: "NONE")
     assert photo.read_list_from_bytes(b"x") == ""
     monkeypatch.setattr(photo, "_ask", lambda *a, **k: "milk 2L, eggs 30\n(read from photo)")
@@ -906,3 +907,22 @@ def test_saved_price_under_other_spelling_is_returned_for_this_query():
                                     "candidates": [{"title": "Milk 1L", "price": 6.5}], "error": None})
     r = asyncio.run(scraper._search_one(None, st, "Milk", asyncio.Semaphore(1)))
     assert r["query"] == "Milk" and r["candidates"]
+
+
+def test_photo_is_shrunk_before_sending():
+    import io, photo
+    from PIL import Image
+    buf = io.BytesIO(); Image.new("RGB", (4000, 3000), "white").save(buf, "PNG")
+    small, mime = photo.shrink(buf.getvalue(), "image/png")
+    assert mime == "image/jpeg" and max(Image.open(io.BytesIO(small)).size) == 1280
+
+
+def test_groq_vision_model_is_picked_from_its_list(monkeypatch):
+    import photo, types, openai
+    monkeypatch.setattr(photo, "_groq_vision", None); monkeypatch.setattr(photo, "GROQ_VISION_MODEL", "")
+    class FakeClient:
+        def __init__(self, **k):
+            self.models = types.SimpleNamespace(list=lambda: [types.SimpleNamespace(id=i) for i in
+                ("openai/gpt-oss-120b", "meta-llama/llama-5-scout-instruct", "whisper-large-v3")])
+    monkeypatch.setattr(openai, "OpenAI", FakeClient)
+    assert photo._groq_vision_model() == "meta-llama/llama-5-scout-instruct"
