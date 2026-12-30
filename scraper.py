@@ -318,7 +318,7 @@ async def _search_one(context, store, query, sem):
     if cached is not None:
         trace.step("search", f"{store.key} · {query} → {len(cached.get('candidates') or [])} products "
                              f"from memory (found in the last {config.CACHE_HOURS:g} h)")
-        return cached
+        return {**cached, "store": store.key, "query": query}  # saved under another spelling, e.g. "Milk"
     result = await _search_live(context, store, query, sem, cache_key)
     n = len(result.get("candidates") or [])
     trace.step("search", f"{store.key} · {query} → " + (f"{n} products live in {clock.s()} s" if n
@@ -469,8 +469,8 @@ async def _search_all(queries, store_keys):
             except Exception:
                 pass
             by_query = {q: {} for q in queries}
-            for r in results:
-                by_query[r["query"]][r["store"]] = r
+            for (s_, q), r in zip(jobs, results):
+                by_query[q][s_.key] = {**r, "store": s_.key, "query": q}
             return by_query
         tasks = [asyncio.ensure_future(_search_one(context, s, q, sem)) for s, q in jobs]
         try:
@@ -492,8 +492,8 @@ async def _search_all(queries, store_keys):
                 pass
 
     by_query = {q: {} for q in queries}
-    for r in results:
-        by_query[r["query"]][r["store"]] = r
+    for (s, q), r in zip(jobs, results):
+        by_query[q][s.key] = {**r, "store": s.key, "query": q}
     return by_query
 
 

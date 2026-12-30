@@ -897,3 +897,12 @@ def test_bad_supabase_url_falls_back_without_logging_the_password(monkeypatch, c
         db.conn()
     assert not db.is_postgres() and "Supabase connection failed" in db.FALLBACK_REASON
     assert "secret" not in caplog.text and "212191" not in caplog.text
+
+
+def test_saved_price_under_other_spelling_is_returned_for_this_query():
+    import asyncio, scraper, stores
+    st = [s for s in stores.scrapable(["carrefour"])][0]
+    db.cache_set("carrefour|milk", {"store": "carrefour", "query": "milk", "url": "u",
+                                    "candidates": [{"title": "Milk 1L", "price": 6.5}], "error": None})
+    r = asyncio.run(scraper._search_one(None, st, "Milk", asyncio.Semaphore(1)))
+    assert r["query"] == "Milk" and r["candidates"]
