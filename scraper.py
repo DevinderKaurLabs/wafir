@@ -311,10 +311,22 @@ async def _browse_categories(page, store, query):
 
 
 async def _search_one(context, store, query, sem):
+    import agent_trace as trace
+    clock = trace.Timer()
     cache_key = f"{store.key}|{query.lower()}"
     cached = db.cache_get(cache_key, config.CACHE_HOURS)
     if cached is not None:
+        trace.step("search", f"{store.key} · {query} → {len(cached.get('candidates') or [])} products "
+                             f"from memory (found in the last {config.CACHE_HOURS:g} h)")
         return cached
+    result = await _search_live(context, store, query, sem, cache_key)
+    n = len(result.get("candidates") or [])
+    trace.step("search", f"{store.key} · {query} → " + (f"{n} products live in {clock.s()} s" if n
+                         else f"nothing ({result.get('error')}) after {clock.s()} s"))
+    return result
+
+
+async def _search_live(context, store, query, sem, cache_key):
     last_err = "no products found"
     if store.mode == "searchbox":
         attempts = [("box", start_url(store))]
@@ -424,6 +436,42 @@ async def _search_all(queries, store_keys):
 
         await context.route("**/*", block_heavy)
         jobs = [(s, q) for q in queries for s in stores]
+        if config.IN_CLOUD:
+            # small cloud server: one store at a time, with a fresh browser for each store so
+            # memory is handed back between stores
+            async def store_run(store, qs):
+                nonlocal context
+                out = {}
+                for q in qs:
+                    out[q] = await _search_one(context, store, q, sem)
+                try:
+                    await asyncio.wait_for(context.close(), timeout=20)
+                except Exception:
+                    pass
+                context = await open_context(p)
+                await context.route("**/*", block_heavy)
+                return out
+
+            async def all_stores():
+                got = {}
+                for st in stores:
+                    got[st.key] = await store_run(st, queries)
+                return got
+            whole = asyncio.ensure_future(all_stores())
+            await asyncio.wait([whole], timeout=config.SEARCH_DEADLINE)
+            got = whole.result() if whole.done() and not whole.exception() else {}
+            if not whole.done():
+                whole.cancel()
+            results = [got.get(s.key, {}).get(q) or {"store": s.key, "query": q, "url": None,
+                       "candidates": [], "error": "too slow to answer in time"} for s, q in jobs]
+            try:
+                await asyncio.wait_for(context.close(), timeout=20)
+            except Exception:
+                pass
+            by_query = {q: {} for q in queries}
+            for r in results:
+                by_query[r["query"]][r["store"]] = r
+            return by_query
         tasks = [asyncio.ensure_future(_search_one(context, s, q, sem)) for s, q in jobs]
         try:
             # always answer: whatever isn't done by the deadline is reported as "too slow"

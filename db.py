@@ -277,3 +277,15 @@ def alert_done(key):
 
 def mark_alert(key):
     _upsert("alerts_sent", ["key", "ts"], "key", (key, time.time()))
+
+
+def stats():
+    """Counts for the /status page (no personal data)."""
+    out = {}
+    for name, table in (("users", "users"), ("saved_lists", "lists"), ("cached_prices", "price_cache"),
+                        ("fuel_months", "fuel_prices")):
+        try:
+            out[name] = _one(f"SELECT COUNT(*) AS n FROM {table}")["n"]
+        except Exception:
+            out[name] = None
+    return out

@@ -873,3 +873,15 @@ def test_photo_reader_ignores_none_and_keeps_first_line(monkeypatch):
     assert photo.read_list_from_bytes(b"x") == ""
     monkeypatch.setattr(photo, "_ask", lambda *a, **k: "milk 2L, eggs 30\n(read from photo)")
     assert photo.read_list_from_bytes(b"x") == "milk 2L, eggs 30"
+
+
+def test_status_page_shows_backend_steps_without_phone_numbers(monkeypatch):
+    import agent_trace, status_page
+    out = []
+    a = make_agent(monkeypatch, out)
+    a.handle("+971507777777", "milk 2L, eggs 30")
+    steps = [e["step"] for e in agent_trace.recent()]
+    assert "decide" in steps and "memory" in steps
+    page = status_page.render()
+    assert "Wafir backend" in page and "Live agent steps" in page
+    assert "971507777777" not in page and "7777777" not in page

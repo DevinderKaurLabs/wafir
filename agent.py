@@ -132,6 +132,16 @@ class Agent:
         self.send(user["phone"], f"📷 I read: “{text}”")
         return text
 
+    def _petrol(self, user):
+        import agent_trace
+        clock = agent_trace.Timer()
+        fc = fuel.forecast_or_fallback()
+        msg = fuel.fuel_message(user, fc=fc)
+        news = (fc or {}).get("news") or {}
+        agent_trace.step("petrol", f"forecast for {(fc or {}).get('for_month', '?')}: {(fc or {}).get('method', 'no data')}; "
+                                   f"{len(news.get('articles') or [])} trusted article(s); {clock.s()} s")
+        return msg
+
     def _card_check(self, user, text):
         import card_app
         import wafir_api
@@ -139,7 +149,11 @@ class Agent:
         if not spend:
             return self.reply(user, messages.CARD_ASK)
         self.reply(user, "⏳ Checking all UAE cards for you (up to a minute)…")
+        import agent_trace
+        clock = agent_trace.Timer()
         out = wafir_api.card_wallet(cards, spend, salary or 0)
+        agent_trace.step("cards", f"card engine: {len(cards)} card(s), {len(spend)} spend categories → "
+                                  + ("answer" if out.get("ok") else "no answer") + f" in {clock.s()} s")
         if not out.get("ok"):
             msg = out.get("what_to_do") or out.get("error", "Something went wrong.")
             if out.get("unknown_cards"):
@@ -159,7 +173,7 @@ class Agent:
         if not low or low in HELP_WORDS:
             return self.reply(user, messages.HELP + "\n" + messages.links_line())
         if low in FUEL_WORDS:
-            return self.reply(user, fuel.fuel_message(user))
+            return self.reply(user, self._petrol(user))
         if low in ("alerts off", "stop alerts", "petrol alerts off", "fuel alerts off"):
             db.update_user(phone, fuel_alerts=0)
             return self.reply(user, "🔕 Petrol alerts are off. Send *alerts on* to turn them back on.")
@@ -186,7 +200,7 @@ class Agent:
         if low in ("2", "send", "links", "approve", "ارسل"):
             return self._send_for_approval(user)
         if low in ("3", "petrol next month"):
-            return self.reply(user, fuel.fuel_message(user))
+            return self.reply(user, self._petrol(user))
         if low in ("4", "best card", "which card", "card check"):
             return self.reply(user, messages.CARD_ASK)
         if re.match(r"^(salary|income|راتب)\b", low):
@@ -198,7 +212,12 @@ class Agent:
             return self._run_list(user, last["items"], last["raw"])
 
         # Otherwise: a shopping list
+        clock = __import__("agent_trace").Timer()
         parsed = self.parse_fn(text)
+        if parsed.get("is_list"):
+            __import__("agent_trace").step("understand", f"{len(parsed.get('items') or [])} items via "
+                                     f"{llm.last_used() or 'AI'} in {clock.s()} s: "
+                                     + ", ".join(it.get("search", "") for it in parsed.get("items") or []))
         if parsed.get("language") and not from_voice:  # Whisper's language guess wins for voice
             db.update_user(phone, lang=parsed["language"])
             user["lang"] = parsed["language"]
@@ -225,9 +244,16 @@ class Agent:
         names = [s.name for s in scrapable(config.STORES)]
         self.reply(user, f"⏳ Checking {n} item{'s' if n > 1 else ''} in {len(names)} stores "
                          f"({', '.join(names)}). This takes 1–2 minutes…")
+        import agent_trace as trace
+        clock = trace.Timer()
         plan = self.compare_items(user, items)
+        cart, total = messages.cheapest_cart(plan)
+        trace.step("decide", f"cheapest cart AED {total:.2f} across {len(cart)} store(s), "
+                             f"{len(plan.get('stores_searched') or [])} stores compared, {clock.s()} s in all")
         db.save_list(user["phone"], items, raw)
         db.update_user(user["phone"], last_result=plan)
+        trace.step("memory", f"saved list and result for user {__import__('privacy').hid(user['phone'])[:6]}… "
+                             f"({'Supabase Postgres' if db.is_postgres() else 'local database'})")
         user["last_result"] = plan
         self.reply(user, messages.summary(plan, user.get("family_name")))
         return plan

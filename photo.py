@@ -44,6 +44,7 @@ def read_list_from_bytes(content, mime="image/jpeg"):
         try:
             text = _ask(url, key, model, data_url, extra)
             if text:
+                __import__("agent_trace").step("photo", f"list read from a photo by {name}:{model}")
                 return "" if text.strip(" .").upper() == "NONE" else text.splitlines()[0].strip()
         except Exception as e:
             log.warning("photo reader %s failed: %s", name, type(e).__name__)

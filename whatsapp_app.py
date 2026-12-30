@@ -107,6 +107,18 @@ def basket(bid):
     return basket_page.render(plan), 200, {"Content-Type": "text/html; charset=utf-8"}
 
 
+@app.get("/status")
+def status():
+    import status_page
+    return status_page.render(), 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.get("/api/status")
+def status_json():
+    import status_page
+    return status_page.data()
+
+
 @app.get("/api/fuel")
 def petrol_data():
     return fuel.dashboard_data(request.args.get("grade", "special95"))
