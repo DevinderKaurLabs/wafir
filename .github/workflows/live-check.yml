@@ -1,0 +1,46 @@
+# Sends real messages to the live prototype, the way a visitor's browser does, and prints
+# Wafir's answers and agent steps. Run it from the Actions tab (Run workflow).
+name: Live check
+on:
+  workflow_dispatch:
+    inputs:
+      messages:
+        description: "Messages to send, separated by |"
+        default: "milk 2L, eggs 30, basmati rice 5kg|3|salary 25000, groceries 3000, dining 1500, fuel 800, online 1200, cards none"
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Chat with the live agent
+        env:
+          BASE: https://wafir-c738.onrender.com
+          MESSAGES: ${{ github.event.inputs.messages }}
+        run: |
+          python3 - <<'PY'
+          import json, os, random, time, urllib.request
+          base = os.environ["BASE"]; uid = str(random.randint(10**9, 10**10 - 1))
+          def call(path, body=None):
+              req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                           headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=150) as r:
+                  return json.loads(r.read())
+          print("home page:", urllib.request.urlopen(base + "/", timeout=150).status)
+          ok = True
+          for text in os.environ["MESSAGES"].split("|"):
+              print("\n=== YOU:", text); t0 = time.time()
+              job = call("/api/chat", {"uid": uid, "text": text})["job"]
+              while True:
+                  time.sleep(3)
+                  j = call("/api/chat/" + job)
+                  if j["state"] == "done" or time.time() - t0 > 600:
+                      break
+              for s in j["steps"]:
+                  print(f"  [{s['t']:>6}s] {s['step']:<10} {s['detail']}")
+              for m in j["messages"]:
+                  print("--- WAFIR:\n" + m)
+              print(f"=== answered in {j['seconds']} s")
+              ok = ok and bool(j["messages"]) and "went wrong" not in " ".join(j["messages"])
+          print("\nstores:", json.dumps(call("/api/stores"), indent=1))
+          raise SystemExit(0 if ok else 1)
+          PY
