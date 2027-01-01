@@ -285,6 +285,8 @@ def purge_block_pages():
     """Remove saved 'prices' that were really bot-check pages (saved by older versions)."""
     try:
         _exec("DELETE FROM price_cache WHERE data LIKE ?", ("%Cloudflare Ray ID%",))
+        # Amazon.ae searches saved before product cards were read whole (1 Jan 2027) lack names
+        _exec("DELETE FROM price_cache WHERE key LIKE ? AND ts < ?", ("amazon|%", 1798815000))
     except Exception as e:
         log.warning("purge of saved bot-check pages failed: %s", type(e).__name__)
 

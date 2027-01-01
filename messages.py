@@ -99,7 +99,10 @@ def price_board(plan):
         lines.append(f"❓ Couldn't find anywhere: {', '.join(plan['not_found'])}")
     missed = [k for k in plan.get("scrape_errors", {}) if k not in plan.get("stores_checked", [])]
     if missed:
-        lines.append(f"ℹ️ Couldn't check right now: {', '.join(store_name(k) for k in missed)}")
+        blocked = [k for k in missed if config.IN_CLOUD and k in config.HOME_STORES]
+        lines.append(f"ℹ️ Couldn't check right now: {', '.join(store_name(k) for k in missed)}"
+                     + (" (these stores block cloud servers, and Wafir's home browser is offline right now)"
+                        if blocked and len(blocked) == len(missed) else ""))
     home = plan.get("home_checked") or []
     if home:
         lines.append(f"🏠 Read live just now by Wafir's home browser: {', '.join(store_name(k) for k in home)} "
