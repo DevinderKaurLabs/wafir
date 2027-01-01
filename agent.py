@@ -230,6 +230,18 @@ class Agent:
         queries = [it["search"] for it in items]
         results = self.search_fn(queries)
         offers = [self.match_fn(it, results.get(it["search"], {})) for it in items]
+        import agent_trace
+        for it, off in zip(items, offers):
+            res = results.get(it["search"], {})
+            parts = []
+            for s, r in res.items():
+                c = r.get("candidates") or []
+                if s in off:
+                    parts.append(f"{s} ✓ {off[s]['product'][:40]} AED {off[s]['line_total']:.2f}")
+                elif c:
+                    parts.append(f"{s} ✗ none of {len(c)} boxes fits (first: '{c[0]['text'][:70]}')")
+            if parts:
+                agent_trace.step("match", f"{it['name']}: " + " | ".join(parts))
         plan = compare.build_plan(items, offers)
         plan["scrape_errors"] = {s: r.get("error") for q in results.values() for s, r in q.items()
                                  if r.get("error")}
