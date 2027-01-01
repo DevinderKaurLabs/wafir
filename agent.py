@@ -15,7 +15,7 @@ import llm
 import matcher
 import messages
 import scraper
-from stores import ALL_STORES, scrapable, store_name
+from stores import ALL_STORES, ready, store_name
 
 log = logging.getLogger("wafir")
 
@@ -234,6 +234,12 @@ class Agent:
         plan["scrape_errors"] = {s: r.get("error") for q in results.values() for s, r in q.items()
                                  if r.get("error")}
         plan["stores_searched"] = sorted({s for q in results.values() for s in q})
+        saved = {}
+        for q in results.values():
+            for s, r in q.items():
+                if r.get("saved_hours") is not None:
+                    saved[s] = max(saved.get(s, 0), r["saved_hours"])
+        plan["saved_prices"] = saved
         attach_card(plan, user.get("cards") or [])
         import basket_page
         plan["basket_id"] = basket_page.save(plan)
@@ -241,7 +247,7 @@ class Agent:
 
     def _run_list(self, user, items, raw):
         n = len(items)
-        names = [s.name for s in scrapable(config.STORES)]
+        names = [s.name for s in ready(config.STORES)]
         self.reply(user, f"⏳ Checking {n} item{'s' if n > 1 else ''} in {len(names)} stores "
                          f"({', '.join(names)}). This takes 1–2 minutes…")
         import agent_trace as trace

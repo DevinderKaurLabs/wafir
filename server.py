@@ -168,21 +168,11 @@ def build_app():
 if __name__ == "__main__":
     import whatsapp_app as webapp
     webapp.startup()
-    import card_app
-    card_app.keep_awake()  # wake the card app on Render and keep it awake while Wafir runs
     if config.IN_CLOUD and config.PUBLIC_BASE_URL:
-        # Render's free plan sleeps after 15 idle minutes; a visit to our own address every
-        # 10 minutes keeps WhatsApp and Muse answering on the first message.
-        import threading, time, requests
-
-        def _stay_awake():
-            while True:
-                time.sleep(600)
-                try:
-                    requests.get(config.PUBLIC_BASE_URL + "/", timeout=30)
-                except Exception:
-                    pass
-        threading.Thread(target=_stay_awake, daemon=True, name="stay-awake").start()
+        import keep_awake
+        keep_awake.start()
+        import price_refresh
+        price_refresh.probe_after_start()
     application = build_app()
     base = config.PUBLIC_BASE_URL or "https://<your-tunnel>"
     log.info("Muse / AI-agent connector: %s/mcp  (Authorization: Bearer <WAFIR_API_KEY from .env>)", base)

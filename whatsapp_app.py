@@ -44,6 +44,8 @@ def split_message(text, limit=1500):
 
 
 def send(phone, text):
+    if (phone or "").startswith("+999"):  # a web-demo visitor, not a WhatsApp number
+        return
     for chunk in split_message(text):
         try:
             _client().messages.create(from_=config.TWILIO_WHATSAPP_FROM, to=f"whatsapp:{phone}", body=chunk)
@@ -124,12 +126,16 @@ def petrol_data():
     return fuel.dashboard_data(request.args.get("grade", "special95"))
 
 
-@app.get("/")
+@app.get("/health")
 def health():
     return {"ok": True, "agent": "Wafir", "stores": config.STORES,
             "webhook": (config.PUBLIC_BASE_URL or "<your tunnel address>") + "/whatsapp",
             "twilio_validate": config.TWILIO_VALIDATE, "collect_live": config.COLLECT_LIVE,
             "database": "postgres" if config.DATABASE_URL else "sqlite"}
+
+
+import web_demo  # noqa: E402  (the public home page and browser chat)
+web_demo.register(app)
 
 
 def start_scheduler():
@@ -139,6 +145,9 @@ def start_scheduler():
                   "cron", hour=9, minute=5, id="fuel-daily")
     sched.add_job(lambda: log.info("fuel evening: %s", fuel.run_daily(send)),
                   "cron", hour=20, minute=5, id="fuel-evening")  # prices are often announced in the evening
+    if config.IN_CLOUD:
+        import price_refresh
+        sched.add_job(price_refresh.cloud_daily, "cron", hour=7, minute=20, id="prices-daily")
     sched.start()
     return sched
 

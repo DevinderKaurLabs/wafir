@@ -9,6 +9,25 @@ next-month forecast.
 Cost: **AED 0**. It uses a Twilio trial with the WhatsApp sandbox, free AI from Groq (with NVIDIA and Gemini
 as automatic backups), free voice transcription, and a free Cloudflare tunnel.
 
+## Try it now
+
+**Live prototype: https://wafir-c738.onrender.com**
+
+- **In the browser:** the home page has a live chat with the same agent that runs on WhatsApp.
+  Type a grocery list, record a voice note or send a photo of a handwritten list, and watch each
+  agent step (understand → search each store → match → compare → answer). Then tap 3 for next
+  month's petrol price or 4 for the best credit card. A price check takes 1–3 minutes on the free server.
+- **On WhatsApp:** send `join needle-family` to **+1 415 523 8886** once, then send your list.
+- **Petrol chart:** https://wafir-c738.onrender.com/petrol · **Backend and live agent steps:** https://wafir-c738.onrender.com/status
+- **Card optimiser:** https://uae-credit-card-intelligence.onrender.com
+
+How the cloud prototype stays honest and free:
+- Render's free plan sleeps when idle. `keep_awake.py` keeps it awake 07:00–01:00 Dubai time (within the
+  750 free hours a month shared by all free services), and `.github/workflows/wake.yml` wakes it each morning.
+- Carrefour and noon refuse many cloud servers. The cloud reads them over HTTP/1.1 first; if they still
+  refuse, it uses the latest prices saved to the shared Supabase memory (by the laptop's daily
+  `refresh_prices.bat`, scheduled with `schedule_refresh.bat`) and says in the answer how old they are.
+
 ---
 
 ## What's inside
@@ -28,7 +47,10 @@ as automatic backups), free voice transcription, and a free Cloudflare tunnel.
 | `ai_check.py` | Tests each AI key and shows which ones work |
 | `voice.py` | Voice notes → text: Groq Whisper first, local faster-whisper as backup |
 | `cli.py` | Test everything in the terminal without WhatsApp |
-| `tests/` | 17 offline tests (run `python -m pytest -q`) |
+| `web_demo.py` + `web_pages.py` | The public home page: a live browser chat with the same agent, voice notes and photos |
+| `price_refresh.py` | Daily price refresh (laptop) and store health checks (cloud) |
+| `keep_awake.py` | Keeps the free cloud server awake in daytime hours, within the free allowance |
+| `tests/` | 67 offline tests (run `python -m pytest -q`) |
 
 ---
 

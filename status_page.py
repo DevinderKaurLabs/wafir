@@ -24,6 +24,7 @@ def data():
         "memory": db.stats(),
         "ai_models": chain, "last_model": llm.last_used(),
         "stores": config.STORES, "price_memory_hours": config.CACHE_HOURS,
+        "store_status": __import__("price_refresh").store_status(),
         "steps": [{"time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "step": e["step"],
                    "detail": e["detail"]} for e in agent_trace.recent()],
     }
@@ -53,6 +54,11 @@ td.s{{font-weight:700;color:#7d2ae8;white-space:nowrap}}td:first-child{{color:#6
 <main><div class=g><div class=t><b>{e(d['database'])}</b><span>agent memory</span></div>{tiles}</div>
 {('<div class=c style="border:2px solid #c2187a"><b>' + e(d['database_note']) + '</b></div>') if d['database_note'] else ''}
 <div class=c><h2>AI models, in order of use</h2><ul>{models}</ul><p>Last answer from: <b>{e(d['last_model'] or '–')}</b></p></div>
+<div class=c><h2>Stores: last live check from this server</h2><ul>{"".join(
+    f"<li><b>{e(x['store'])}</b>: " + ("not checked since start" if x['live'] is None else
+    ("opened live" if x['live'] else "refused this server, uses saved prices") + f" ({x['checked_min_ago']} min ago)")
+    + (f" · saved prices {x['saved_hours_ago']:g} h old" if x['saved_hours_ago'] is not None else "") + "</li>"
+    for x in d['store_status'])}</ul></div>
 <div class=c><h2>Live agent steps</h2><table>{rows}</table></div>
 <p style="color:#6b6585">Stores: {e(', '.join(d['stores']))}. Prices are remembered for {d['price_memory_hours']:g} hours and shared by every user. No phone numbers or personal data are shown here.</p>
 </main></body></html>"""

@@ -100,7 +100,20 @@ def price_board(plan):
     missed = [k for k in plan.get("scrape_errors", {}) if k not in plan.get("stores_checked", [])]
     if missed:
         lines.append(f"ℹ️ Couldn't check right now: {', '.join(store_name(k) for k in missed)}")
+    saved = plan.get("saved_prices") or {}
+    if saved:
+        ages = ", ".join(f"{store_name(k)} ({_age(h)})" for k, h in sorted(saved.items()))
+        lines.append(f"🕒 Saved prices used for {ages}: that website couldn't be read live just now, "
+                     "so Wafir used its latest check of the same products.")
     return "\n".join(lines)
+
+
+def _age(hours):
+    if hours < 1:
+        return "checked under an hour ago"
+    if hours < 48:
+        return f"checked {hours:.0f} h ago"
+    return f"checked {hours / 24:.0f} days ago"
 
 
 def summary(plan, family_name=None):

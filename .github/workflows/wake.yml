@@ -1,0 +1,16 @@
+# Wakes the free Render server each morning so the first visitor doesn't wait for it to start.
+# Wafir then keeps itself awake until 01:00 Dubai time (see keep_awake.py).
+name: Wake Wafir
+on:
+  schedule:
+    - cron: "40 2 * * *"   # 06:40 Dubai time
+  workflow_dispatch:
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open the home page and health check
+        run: |
+          for path in /health / ; do
+            curl -s -o /dev/null -w "$path %{http_code} in %{time_total}s\n" --max-time 150 "https://wafir-c738.onrender.com$path" || true
+          done

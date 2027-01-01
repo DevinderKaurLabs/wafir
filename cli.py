@@ -171,6 +171,16 @@ def cmd_card(args):
     print("Best:", best)
 
 
+def cmd_refresh(args):
+    import price_refresh
+    import scraper
+    # own browser profile, so this also works while server.py is running on the same laptop
+    scraper.PROFILE_DIR = config.DATA_DIR / "browser_profile_refresh"
+    items = [x.strip() for x in args.items.split(",")] if args.items else None
+    stores_ = [x.strip() for x in args.stores.split(",")] if args.stores else None
+    price_refresh.refresh(items, stores_)
+
+
 def main():
     p = argparse.ArgumentParser(description="Wafir test tools")
     p.add_argument("--phone", default="+971500000001")
@@ -188,6 +198,11 @@ def main():
     k = sub.add_parser("card"); k.add_argument("--store", default="lulu"); k.add_argument("--amount", type=float, default=200)
     k.add_argument("--cards", default="FAB cashback, ADCB 365, lulu 247"); k.add_argument("--category", default="grocery")
     k.set_defaults(fn=cmd_card)
+    r = sub.add_parser("refresh-prices", help="read everyday groceries at every store now and save the prices "
+                                              "(run daily on the laptop so the cloud has Carrefour and noon)")
+    r.add_argument("--items", default="", help="comma-separated, default: the everyday list")
+    r.add_argument("--stores", default="", help="comma-separated store keys, default: STORES")
+    r.set_defaults(fn=cmd_refresh)
     args = p.parse_args()
     args.fn(args)
 

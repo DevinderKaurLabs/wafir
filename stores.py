@@ -94,6 +94,15 @@ def scrapable(keys):
     return [s for s in enabled_stores(keys) if s.mode != "muse"]
 
 
+def ready(keys):
+    """Stores that can answer now. In the cloud, area-based shops (Talabat Mart) need the delivery
+    area saved first (STORE_URLS_JSON); without it they are left out instead of failing."""
+    out = scrapable(keys)
+    if config.IN_CLOUD:
+        out = [s for s in out if not (s.needs_location and not area_ok(s, saved_urls().get(s.key, "")))]
+    return out
+
+
 def muse_only(keys):
     return [s for s in enabled_stores(keys) if s.mode == "muse"]
 

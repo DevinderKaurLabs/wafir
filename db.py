@@ -267,6 +267,36 @@ def cache_get(key, max_age_hours):
     return None
 
 
+def cache_near(store_key, words, max_age_hours):
+    """Closest saved search for this store: most shared key words, then newest.
+    Returns (data, ts, saved_query) or None."""
+    if not words:
+        return None
+    since = time.time() - max_age_hours * 3600
+    rows = _all("SELECT key, ts FROM price_cache WHERE key LIKE ? AND ts > ?", (store_key + "|%", since))
+    best = None
+    for r in rows:
+        q = r["key"].split("|", 1)[1]
+        score = sum(1 for w in words if w in q)
+        if score and (best is None or (score, r["ts"]) > (best[0], best[1])):
+            best = (score, r["ts"], r["key"], q)
+    if not best:
+        return None
+    r = _one("SELECT data, ts FROM price_cache WHERE key=?", (best[2],))
+    if not r:
+        return None
+    data = json.loads(r["data"])
+    if not data.get("candidates"):
+        return None
+    return data, r["ts"], best[3]
+
+
+def cache_latest(store_key):
+    """When this store's prices were last saved (by any server sharing the database), or None."""
+    r = _one("SELECT MAX(ts) AS ts FROM price_cache WHERE key LIKE ?", (store_key + "|%",))
+    return r["ts"] if r and r["ts"] else None
+
+
 def cache_set(key, data):
     _upsert("price_cache", ["key", "data", "ts"], "key", (key, json.dumps(data), time.time()))
 

@@ -926,3 +926,116 @@ def test_groq_vision_model_is_picked_from_its_list(monkeypatch):
                 ("openai/gpt-oss-120b", "meta-llama/llama-5-scout-instruct", "whisper-large-v3")])
     monkeypatch.setattr(openai, "OpenAI", FakeClient)
     assert photo._groq_vision_model() == "meta-llama/llama-5-scout-instruct"
+
+
+# ---------------- web demo, saved-price fallback, keep-awake ----------------
+def test_saved_fallback_uses_closest_saved_search(monkeypatch):
+    import asyncio
+    import stores
+    st = stores.ALL_STORES["carrefour"]
+    db.cache_set("carrefour|almarai fresh milk 2 litre",
+                 {"store": "carrefour", "query": "almarai fresh milk 2 litre", "url": "u",
+                  "candidates": [{"text": "Almarai Milk 2L AED 12.75", "href": "https://c/1"}], "error": None})
+    db.cache_set("carrefour|eggs 30 pcs", {"candidates": [{"text": "Eggs 30 AED 24.99", "href": "h"}]})
+
+    async def refused(context, store, query, sem, cache_key):
+        return {"store": store.key, "query": query, "url": None, "candidates": [],
+                "error": "the store's bot protection refused this server (connection reset)"}
+    monkeypatch.setattr(scraper, "_search_live", refused)
+    r = asyncio.run(scraper._search_one(None, st, "milk 2 L", asyncio.Semaphore(1)))
+    assert r["candidates"][0]["text"].startswith("Almarai") and r["error"] is None
+    assert r["saved_query"] == "almarai fresh milk 2 litre" and r["saved_hours"] < 1
+    assert scraper.HEALTH["carrefour"]["ok"] is False
+    # nothing saved for this product: an honest "couldn't check"
+    r = asyncio.run(scraper._search_one(None, st, "olive oil", asyncio.Semaphore(1)))
+    assert r["candidates"] == [] and "refused" in r["error"]
+
+
+def test_answer_says_which_prices_were_saved(monkeypatch):
+    monkeypatch.setattr(llm, "chat_json", fake_chat_json)
+
+    def search(queries, store_keys=None):
+        out = fake_search(queries)
+        for q in out:
+            out[q]["carrefour"]["saved_hours"] = 5.2
+        return out
+    sent = []
+    a = Agent(send=lambda p, t: sent.append(t), search_fn=search, parse_fn=fake_parse)
+    a.handle("+971500000009", "milk eggs rice")
+    assert any("Saved prices used for Carrefour (checked 5 h ago)" in m for m in sent)
+
+
+def test_cloud_leaves_out_stores_without_a_delivery_area(monkeypatch):
+    import stores
+    monkeypatch.setattr(config, "IN_CLOUD", True)
+    monkeypatch.setattr(stores, "saved_urls", lambda: {})
+    assert [s.key for s in stores.ready(["carrefour", "talabat", "amazon", "careem"])] == ["carrefour", "amazon"]
+    monkeypatch.setattr(config, "IN_CLOUD", False)
+    assert [s.key for s in stores.ready(["carrefour", "talabat"])] == ["carrefour", "talabat"]
+
+
+def test_keep_awake_hours_and_end_date(monkeypatch):
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    import keep_awake
+    z = ZoneInfo("Asia/Dubai")
+    monkeypatch.setattr(config, "AWAKE_FROM", 7)
+    monkeypatch.setattr(config, "AWAKE_TO", 1)
+    monkeypatch.setattr(config, "AWAKE_UNTIL", "2027-01-30")
+    on = [h for h in range(24) if keep_awake.awake_now(_dt.datetime(2027, 1, 10, h, tzinfo=z))]
+    assert on == [0] + list(range(7, 24))
+    assert not keep_awake.awake_now(_dt.datetime(2027, 1, 31, 12, tzinfo=z))
+
+
+def test_web_chat_runs_the_same_agent(monkeypatch):
+    import time as _t
+    import web_demo
+    import whatsapp_app
+    monkeypatch.setattr(llm, "parse_list", fake_parse)
+    monkeypatch.setattr(llm, "chat_json", fake_chat_json)
+    monkeypatch.setattr(web_demo._agent, "search_fn", lambda q, store_keys=None: fake_search(q))
+    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "https://wafir.example")
+    twilio = []
+    monkeypatch.setattr(whatsapp_app, "_client", lambda: twilio.append(1))
+    c = whatsapp_app.app.test_client()
+    page = c.get("/").get_data(as_text=True)
+    assert "Wafir" in page and "__BASE__" not in page and "__GITHUB__" not in page
+    assert c.get("/health").get_json()["agent"] == "Wafir"
+    assert c.post("/api/chat", json={"uid": "12", "text": "hi"}).status_code == 400  # bad id
+    jid = c.post("/api/chat", json={"uid": "1234567890", "text": "milk eggs rice"}).get_json()["job"]
+    for _ in range(100):
+        j = c.get(f"/api/chat/{jid}").get_json()
+        if j["state"] == "done":
+            break
+        _t.sleep(0.05)
+    assert j["state"] == "done"
+    text = "\n".join(j["messages"])
+    assert "Checking 3 items" in text and "cheapest cart" in text and "/basket/" in text
+    assert any(s["step"] == "decide" for s in j["steps"])
+    # follow-up on the same browser id uses the saved result
+    jid = c.post("/api/chat", json={"uid": "1234567890", "text": "1"}).get_json()["job"]
+    for _ in range(100):
+        j = c.get(f"/api/chat/{jid}").get_json()
+        if j["state"] == "done":
+            break
+        _t.sleep(0.05)
+    assert j["messages"] and "Carrefour" in j["messages"][0]
+    # family approval is WhatsApp-only, and nothing is ever sent by Twilio from the web demo
+    jid = c.post("/api/chat", json={"uid": "1234567890", "text": "family 0501234567 Amna"}).get_json()["job"]
+    assert "WhatsApp only" in c.get(f"/api/chat/{jid}").get_json()["messages"][0]
+    assert twilio == []
+    assert db.get_user("+9991234567890")["fuel_alerts"] == 0
+    assert c.get("/api/stores").get_json()["stores"]
+
+
+def test_web_demo_caps_long_lists(monkeypatch):
+    import web_demo
+    monkeypatch.setattr(config, "WEB_MAX_ITEMS", 2)
+    monkeypatch.setattr(llm, "parse_list", fake_parse)
+    job = {"messages": []}
+    web_demo._tl.job = job
+    try:
+        p = web_demo._web_parse("milk eggs rice")
+    finally:
+        web_demo._tl.job = None
+    assert len(p["items"]) == 2 and "up to 2 items" in job["messages"][0]

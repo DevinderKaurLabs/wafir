@@ -65,6 +65,12 @@ CACHE_HOURS = (float(_first("PRICE_MAX_AGE_DAYS")) * 24 if _first("PRICE_MAX_AGE
 # 1 = open store websites for fresh prices; 0 = use only prices already saved (any age), no browser
 COLLECT_LIVE = _bool("COLLECT_LIVE", True)
 
+# When a store's website can't be read right now (some block cloud servers), use the closest
+# search saved for that store in the last N days (by any Wafir server sharing the database).
+SAVED_FALLBACK_DAYS = float(os.getenv("SAVED_FALLBACK_DAYS", "7"))
+# Stores read over HTTP/1.1 in the cloud: their bot protection resets cloud HTTP/2 connections.
+HTTP1_STORES = [s.strip() for s in os.getenv("HTTP1_STORES", "carrefour,noon").split(",") if s.strip()]
+
 SPLIT_MIN_SAVING_AED = float(_first("SPLIT_MIN_EXTRA_SAVING_AED", "SPLIT_MIN_SAVING_AED", default="10"))
 MAX_ITEMS = int(os.getenv("MAX_ITEMS", "15"))
 PORT = int(os.getenv("PORT", "5000"))
@@ -97,3 +103,14 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 CARD_APP_URL = os.getenv("CARD_APP_URL", "https://uae-credit-card-intelligence.onrender.com").rstrip("/")
 # Render's free plan sleeps; the first call after a nap can take about a minute.
 CARD_APP_TIMEOUT = float(os.getenv("CARD_APP_TIMEOUT", "75"))
+
+# Render's free plan gives 750 hours a month for ALL free services together. Wafir keeps itself
+# awake only between AWAKE_FROM and AWAKE_TO (Dubai time) and until AWAKE_UNTIL, so the month's
+# hours are never used up (that would switch both services off). Outside those hours the first
+# visit takes about a minute to wake it.
+AWAKE_FROM = int(os.getenv("AWAKE_FROM", "7"))
+AWAKE_TO = int(os.getenv("AWAKE_TO", "1"))
+AWAKE_UNTIL = os.getenv("AWAKE_UNTIL", "2027-01-30")
+# The web demo (/try) checks at most this many items, so an answer comes in about two minutes.
+WEB_MAX_ITEMS = int(os.getenv("WEB_MAX_ITEMS", "6"))
+GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/DevinderKaurLabs/wafir")

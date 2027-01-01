@@ -12,7 +12,7 @@ import urllib.parse
 
 import config
 import db
-from stores import area_ok, saved_urls, scrapable, start_url
+from stores import area_ok, ready, saved_urls, scrapable, start_url
 
 PRICE_RE = re.compile(r"\d{1,4}(?:,\d{3})*\.\d{1,2}")
 
@@ -310,11 +310,16 @@ async def _browse_categories(page, store, query):
     return unique[:15]
 
 
-async def _search_one(context, store, query, sem):
+# Last live check per store (for the status pages): {store: {"ok", "detail", "at"}}
+HEALTH = {}
+
+
+async def _search_one(context, store, query, sem, fresh=False):
+    import time as _t
     import agent_trace as trace
     clock = trace.Timer()
     cache_key = f"{store.key}|{query.lower()}"
-    cached = db.cache_get(cache_key, config.CACHE_HOURS)
+    cached = None if fresh else db.cache_get(cache_key, config.CACHE_HOURS)
     if cached is not None:
         trace.step("search", f"{store.key} · {query} → {len(cached.get('candidates') or [])} products "
                              f"from memory (found in the last {config.CACHE_HOURS:g} h)")
@@ -323,7 +328,30 @@ async def _search_one(context, store, query, sem):
     n = len(result.get("candidates") or [])
     trace.step("search", f"{store.key} · {query} → " + (f"{n} products live in {clock.s()} s" if n
                          else f"nothing ({result.get('error')}) after {clock.s()} s"))
+    HEALTH[store.key] = {"ok": bool(n), "at": _t.time(),
+                         "detail": f"{n} products for '{query}' in {clock.s()} s" if n else str(result.get("error"))}
+    if not n:
+        saved = saved_fallback(store, query)
+        if saved:
+            return saved
     return result
+
+
+def saved_fallback(store, query):
+    """The store's website couldn't be read right now (e.g. it blocks cloud servers). Use the
+    closest search any Wafir server saved for this store in the last SAVED_FALLBACK_DAYS days,
+    and say how old it is. The matcher still picks the right product and size from it."""
+    import time as _t
+    import agent_trace as trace
+    hit = db.cache_near(store.key, _key_words(query), config.SAVED_FALLBACK_DAYS * 24)
+    if not hit:
+        return None
+    data, ts, saved_query = hit
+    hours = max(0.0, (_t.time() - ts) / 3600)
+    trace.step("search", f"{store.key} · {query} → {len(data.get('candidates') or [])} products from "
+                         f"saved prices for '{saved_query}' ({hours:.0f} h old)")
+    return {**data, "store": store.key, "query": query, "error": None,
+            "saved_hours": round(hours, 1), "saved_query": saved_query}
 
 
 async def _search_live(context, store, query, sem, cache_key):
@@ -379,6 +407,9 @@ async def _search_live(context, store, query, sem, cache_key):
                 last_err = f"no products on page ({title[:60]})"
             except Exception as e:  # timeouts, blocks, network
                 last_err = f"{type(e).__name__}: {str(e)[:120]}"
+                if "ERR_HTTP2_PROTOCOL_ERROR" in str(e) or "ERR_CONNECTION_RESET" in str(e):
+                    last_err = "the store's bot protection refused this server (connection reset)"
+                    break  # every address on this site is refused the same way
             finally:
                 await page.close()
     return {"store": store.key, "query": query, "url": None, "candidates": [], "error": last_err}
@@ -388,11 +419,14 @@ PROFILE_DIR = config.DATA_DIR / "browser_profile"
 _browser_lock = threading.Lock()  # one saved browser profile can only be open once at a time
 
 
-async def open_context(p, headless=None):
-    """Chrome with a saved profile, so delivery areas, cookies and logins are remembered."""
+async def open_context(p, headless=None, http1=False):
+    """Chrome with a saved profile, so delivery areas, cookies and logins are remembered.
+    http1=True: talk HTTP/1.1 (some stores' bot protection resets cloud HTTP/2 connections)."""
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     show = not (config.HEADLESS if headless is None else headless)
     args = ["--disable-blink-features=AutomationControlled"] + (["--start-maximized"] if show else [])
+    if http1:
+        args.append("--disable-http2")
     if config.IN_CLOUD:
         # keep Chromium small on a 512 MB server
         args += ["--disable-dev-shm-usage", "--disable-gpu", "--no-zygote", "--renderer-process-limit=1",
@@ -415,10 +449,10 @@ async def open_context(p, headless=None):
     return await p.chromium.launch_persistent_context(str(PROFILE_DIR), **opts)
 
 
-async def _search_all(queries, store_keys):
+async def _search_all(queries, store_keys, fresh=False):
     from playwright.async_api import async_playwright
 
-    stores = scrapable(store_keys)
+    stores = ready(store_keys)
     sem = asyncio.Semaphore(max(1, config.SCRAPE_CONCURRENCY))
     async with async_playwright() as p:
         context = await open_context(p)
@@ -439,17 +473,26 @@ async def _search_all(queries, store_keys):
         if config.IN_CLOUD:
             # small cloud server: one store at a time, with a fresh browser for each store so
             # memory is handed back between stores
+            try:  # the first browser is opened per store below, with that store's settings
+                await asyncio.wait_for(context.close(), timeout=20)
+            except Exception:
+                pass
+            context = None
+
             async def store_run(store, qs):
                 nonlocal context
                 out = {}
-                for q in qs:
-                    out[q] = await _search_one(context, store, q, sem)
-                try:
-                    await asyncio.wait_for(context.close(), timeout=20)
-                except Exception:
-                    pass
-                context = await open_context(p)
+                context = await open_context(p, http1=store.key in config.HTTP1_STORES)
                 await context.route("**/*", block_heavy)
+                try:
+                    for q in qs:
+                        out[q] = await _search_one(context, store, q, sem, fresh)
+                finally:
+                    try:
+                        await asyncio.wait_for(context.close(), timeout=20)
+                    except Exception:
+                        pass
+                    context = None
                 return out
 
             async def all_stores():
@@ -462,17 +505,18 @@ async def _search_all(queries, store_keys):
             got = whole.result() if whole.done() and not whole.exception() else {}
             if not whole.done():
                 whole.cancel()
-            results = [got.get(s.key, {}).get(q) or {"store": s.key, "query": q, "url": None,
-                       "candidates": [], "error": "too slow to answer in time"} for s, q in jobs]
-            try:
-                await asyncio.wait_for(context.close(), timeout=20)
-            except Exception:
-                pass
+            results = [got.get(s.key, {}).get(q) or saved_fallback(s, q) or {"store": s.key, "query": q,
+                       "url": None, "candidates": [], "error": "too slow to answer in time"} for s, q in jobs]
+            if context is not None:
+                try:
+                    await asyncio.wait_for(context.close(), timeout=20)
+                except Exception:
+                    pass
             by_query = {q: {} for q in queries}
             for (s_, q), r in zip(jobs, results):
                 by_query[q][s_.key] = {**r, "store": s_.key, "query": q}
             return by_query
-        tasks = [asyncio.ensure_future(_search_one(context, s, q, sem)) for s, q in jobs]
+        tasks = [asyncio.ensure_future(_search_one(context, s, q, sem, fresh)) for s, q in jobs]
         try:
             # always answer: whatever isn't done by the deadline is reported as "too slow"
             done, pending = await asyncio.wait(tasks, timeout=config.SEARCH_DEADLINE)
@@ -508,14 +552,20 @@ def _cached_only(queries, store_keys):
     return out
 
 
-def search_all(queries, store_keys=None):
-    """Return {query: {store_key: {"candidates": [...], "error": ..., "url": ...}}}."""
+def search_all(queries, store_keys=None, fresh=False):
+    """Return {query: {store_key: {"candidates": [...], "error": ..., "url": ...}}}.
+    fresh=True: always read the websites (used to refresh saved prices)."""
     store_keys = store_keys or config.STORES
     queries = list(dict.fromkeys(queries))
     if not config.COLLECT_LIVE:
         return _cached_only(queries, store_keys)
     with _browser_lock:
-        return asyncio.run(_search_all(queries, store_keys))
+        return asyncio.run(_search_all(queries, store_keys, fresh))
+
+
+def busy():
+    """True while a price check holds the browser (the next one waits for it)."""
+    return _browser_lock.locked()
 
 
 async def _setup_browser(store_keys):
