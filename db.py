@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS fuel_prices (
 CREATE TABLE IF NOT EXISTS alerts_sent (
     key TEXT PRIMARY KEY, ts REAL
 );
+CREATE TABLE IF NOT EXISTS browse_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stores TEXT, queries TEXT, status TEXT DEFAULT 'pending', created REAL, picked REAL, done REAL
+);
+CREATE TABLE IF NOT EXISTS workers (
+    name TEXT PRIMARY KEY, ts REAL, info TEXT
+);
 """
 
 
@@ -259,12 +266,27 @@ def set_pending(pid, status):
 
 
 # ---------------- price cache ----------------
-def cache_get(key, max_age_hours):
+def _is_block(data):
+    return any("cloudflare ray id" in (c.get("text") or "").lower() for c in (data.get("candidates") or []))
+
+
+def cache_get(key, max_age_hours, with_ts=False):
     """max_age_hours=None returns the newest cached result whatever its age."""
     r = _one("SELECT * FROM price_cache WHERE key=?", (key,))
     if r and (max_age_hours is None or time.time() - r["ts"] < max_age_hours * 3600):
-        return json.loads(r["data"])
+        data = json.loads(r["data"])
+        if _is_block(data):
+            return None
+        return (data, r["ts"]) if with_ts else data
     return None
+
+
+def purge_block_pages():
+    """Remove saved 'prices' that were really bot-check pages (saved by older versions)."""
+    try:
+        _exec("DELETE FROM price_cache WHERE data LIKE ?", ("%Cloudflare Ray ID%",))
+    except Exception as e:
+        log.warning("purge of saved bot-check pages failed: %s", type(e).__name__)
 
 
 def cache_near(store_key, words, max_age_hours):
@@ -286,7 +308,7 @@ def cache_near(store_key, words, max_age_hours):
     if not r:
         return None
     data = json.loads(r["data"])
-    if not data.get("candidates"):
+    if not data.get("candidates") or _is_block(data):
         return None
     return data, r["ts"], best[3]
 
@@ -295,6 +317,41 @@ def cache_latest(store_key):
     """When this store's prices were last saved (by any server sharing the database), or None."""
     r = _one("SELECT MAX(ts) AS ts FROM price_cache WHERE key LIKE ?", (store_key + "|%",))
     return r["ts"] if r and r["ts"] else None
+
+
+# ---------------- home browser (laptop) relay ----------------
+def job_create(stores, queries):
+    return _insert_id("INSERT INTO browse_jobs (stores, queries, status, created) VALUES (?, ?, 'pending', ?)",
+                      (json.dumps(stores), json.dumps(queries), time.time()))
+
+
+def job_get(job_id):
+    return _one("SELECT * FROM browse_jobs WHERE id=?", (job_id,))
+
+
+def job_claim():
+    """Oldest waiting job (younger than 5 minutes), marked as taken. Returns the row or None."""
+    r = _one("SELECT * FROM browse_jobs WHERE status='pending' AND created > ? ORDER BY id LIMIT 1",
+             (time.time() - 300,))
+    if not r:
+        return None
+    _exec("UPDATE browse_jobs SET status='working', picked=? WHERE id=? AND status='pending'", (time.time(), r["id"]))
+    r2 = job_get(r["id"])
+    return r2 if r2 and r2["status"] == "working" and abs((r2["picked"] or 0) - time.time()) < 30 else None
+
+
+def job_finish(job_id, status="done"):
+    _exec("UPDATE browse_jobs SET status=?, done=? WHERE id=?", (status, time.time(), job_id))
+    _exec("DELETE FROM browse_jobs WHERE created < ?", (time.time() - 86400,))
+
+
+def worker_beat(name, info=""):
+    _upsert("workers", ["name", "ts", "info"], "name", (name, time.time(), info))
+
+
+def worker_seen(name="home"):
+    r = _one("SELECT ts FROM workers WHERE name=?", (name,))
+    return r["ts"] if r else None
 
 
 def cache_set(key, data):

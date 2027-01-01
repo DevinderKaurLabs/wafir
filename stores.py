@@ -40,6 +40,7 @@ class Store:
     search_suffixes: list = field(default_factory=list)  # tried after base if there is no search box
     category_regex: str = ""  # shop has no search: browse its category pages instead
     prefer_link_words: list = field(default_factory=list)  # which shop to open from the area page
+    card_selector: str = ""  # CSS selector of one product card, where the generic reader misses names
 
 
 ALL_STORES = {
@@ -57,7 +58,8 @@ ALL_STORES = {
     "amazon": Store("amazon", "Amazon.ae", "online", [
         "https://www.amazon.ae/s?k={q}&i=grocery",
         "https://www.amazon.ae/s?k={q}",
-    ], kind="marketplace", home_url="https://www.amazon.ae/", domain="amazon.ae"),
+    ], kind="marketplace", home_url="https://www.amazon.ae/", domain="amazon.ae",
+        card_selector='div[data-component-type="s-search-result"]'),
     "talabat": Store("talabat", "Talabat Mart", "online", mode="searchbox",
                      start_url="https://www.talabat.com/uae/groceries", needs_location=True,
                      kind="quick-commerce", domain="talabat.com",

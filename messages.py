@@ -100,6 +100,10 @@ def price_board(plan):
     missed = [k for k in plan.get("scrape_errors", {}) if k not in plan.get("stores_checked", [])]
     if missed:
         lines.append(f"ℹ️ Couldn't check right now: {', '.join(store_name(k) for k in missed)}")
+    home = plan.get("home_checked") or []
+    if home:
+        lines.append(f"🏠 Read live just now by Wafir's home browser: {', '.join(store_name(k) for k in home)} "
+                     "(these stores block cloud servers).")
     saved = plan.get("saved_prices") or {}
     if saved:
         ages = ", ".join(f"{store_name(k)} ({_age(h)})" for k, h in sorted(saved.items()))

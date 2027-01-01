@@ -232,7 +232,7 @@ def register(app):
     @app.get("/api/stores")
     def stores_now():
         import price_refresh
-        return jsonify(stores=price_refresh.store_status(), busy=scraper.busy())
+        return jsonify(stores=price_refresh.store_status(), busy=scraper.busy(), home=price_refresh.home_status())
 
     @app.post("/api/wake")
     def wake():

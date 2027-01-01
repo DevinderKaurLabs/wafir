@@ -168,6 +168,8 @@ def build_app():
 if __name__ == "__main__":
     import whatsapp_app as webapp
     webapp.startup()
+    import home_browser
+    home_browser.start_in_background()  # laptop only: reads Carrefour, LuLu, noon for the cloud
     if config.IN_CLOUD and config.PUBLIC_BASE_URL:
         import keep_awake
         keep_awake.start()

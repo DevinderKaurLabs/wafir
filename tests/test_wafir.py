@@ -1039,3 +1039,45 @@ def test_web_demo_caps_long_lists(monkeypatch):
     finally:
         web_demo._tl.job = None
     assert len(p["items"]) == 2 and "up to 2 items" in job["messages"][0]
+
+
+def test_blocked_pages_are_never_products_or_saved():
+    assert scraper.is_block_text("Cloudflare Ray ID: a72 • Your IP: Click to reveal")
+    assert scraper.clean_cards([{"text": "Cloudflare Ray ID: 1 Performance & security AED 1.00", "href": "h"}]) == []
+    db.cache_set("lulu|eggs", {"candidates": [{"text": "Cloudflare Ray ID: a7 • Your IP 12.50", "href": "h"}]})
+    assert db.cache_get("lulu|eggs", 72) is None and db.cache_near("lulu", ["eggs"], 72) is None
+    db.purge_block_pages()
+    assert db._one("SELECT COUNT(*) AS n FROM price_cache")["n"] == 0
+
+
+def test_cloud_hands_blocked_stores_to_the_home_browser(monkeypatch):
+    import threading
+    import time as _t
+    import home_browser
+    monkeypatch.setattr(config, "IN_CLOUD", True)
+    monkeypatch.setattr(config, "SEARCH_DEADLINE", 20)
+    monkeypatch.setattr(home_browser, "online", lambda: True)
+    monkeypatch.setattr(db, "is_postgres", lambda: False)
+    monkeypatch.setattr(home_browser, "home_stores", lambda keys: [k for k in keys if k in ("carrefour", "lulu")])
+
+    async def cloud_own(queries, store_keys, fresh=False):  # the cloud reads Amazon itself
+        return {q: {"amazon": {"candidates": [{"text": f"Amazon {q} AED 9.00", "url": "a"}], "error": None}}
+                for q in queries}
+    monkeypatch.setattr(scraper, "_search_all", cloud_own)
+
+    def laptop():  # the home browser takes the job and saves what it read
+        for _ in range(100):
+            job = db.job_claim()
+            if job:
+                for q in __import__("json").loads(job["queries"]):
+                    db.cache_set(f"carrefour|{q.lower()}", {"candidates": [{"text": f"Carrefour {q} AED 8.00", "url": "c"}]})
+                db.job_finish(job["id"])
+                return
+            _t.sleep(0.05)
+    t = threading.Thread(target=laptop)
+    t.start()
+    r = scraper.search_all(["milk 2 L"], ["carrefour", "lulu", "amazon"])
+    t.join()
+    assert r["milk 2 L"]["amazon"]["candidates"]
+    assert r["milk 2 L"]["carrefour"]["home_live"] is True
+    assert r["milk 2 L"]["lulu"]["candidates"] == [] and r["milk 2 L"]["lulu"]["error"] == "no products found"

@@ -155,6 +155,7 @@ def start_scheduler():
 def startup():
     ensure_salt()
     db.conn()
+    db.purge_block_pages()
     fuel.seed_history()
     start_scheduler()
     log.info("Wafir is running on http://localhost:%s", config.PORT)

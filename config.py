@@ -69,6 +69,11 @@ COLLECT_LIVE = _bool("COLLECT_LIVE", True)
 # search saved for that store in the last N days (by any Wafir server sharing the database).
 SAVED_FALLBACK_DAYS = float(os.getenv("SAVED_FALLBACK_DAYS", "7"))
 # Stores read over HTTP/1.1 in the cloud: their bot protection resets cloud HTTP/2 connections.
+# Stores the laptop's browser ("home browser") reads for the cloud, because they refuse cloud servers.
+HOME_STORES = [s.strip() for s in os.getenv("HOME_STORES", "carrefour,lulu,noon,talabat,instashop").split(",")
+               if s.strip()]
+# On the laptop: 1 = also work as the cloud's home browser while server.py runs (needs the shared DATABASE_URL)
+HOME_BROWSER = _bool("HOME_BROWSER", True)
 # (Off by default: tested on Render on 1 Jan 2027, Carrefour then hangs instead of refusing.)
 HTTP1_STORES = [s.strip() for s in os.getenv("HTTP1_STORES", "").split(",") if s.strip()]
 # A store that refused this server is not retried live for this many minutes: saved prices are

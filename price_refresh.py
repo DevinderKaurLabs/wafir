@@ -80,12 +80,20 @@ def probe_after_start(delay=90):
     threading.Thread(target=run, daemon=True, name="store-probe").start()
 
 
+def home_status():
+    import home_browser
+    return {"online": home_browser.online(), "last_seen_min": home_browser.last_seen_minutes(),
+            "stores": config.HOME_STORES}
+
+
 def store_status():
     """For the status pages: how each store answered last, and how old its saved prices are."""
     import db
     out = []
     now = time.time()
-    for s in ready(config.STORES):
+    import home_browser
+    home_on = home_browser.online()
+    for s in scraper.check_stores(config.STORES) if config.IN_CLOUD else ready(config.STORES):
         h = scraper.HEALTH.get(s.key)
         latest = db.cache_latest(s.key)
         out.append({
@@ -94,5 +102,6 @@ def store_status():
             "checked_min_ago": None if not h else round((now - h["at"]) / 60),
             "detail": None if not h else h["detail"],
             "saved_hours_ago": None if not latest else round((now - latest) / 3600, 1),
+            "home": home_on and s.key in config.HOME_STORES,
         })
     return out

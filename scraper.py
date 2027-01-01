@@ -15,6 +15,13 @@ import db
 from stores import area_ok, ready, saved_urls, scrapable, start_url
 
 PRICE_RE = re.compile(r"\d{1,4}(?:,\d{3})*\.\d{1,2}")
+# Text of bot-check pages (Cloudflare, Akamai...). Such a page is a block, never a product.
+BLOCK_RE = re.compile(r"cloudflare ray id|attention required|verify you are human|just a moment|"
+                      r"checking your browser|access denied|enable javascript and cookies|are you a robot", re.I)
+
+
+def is_block_text(text):
+    return bool(BLOCK_RE.search(text or ""))
 
 EXTRACT_JS = r"""
 () => {
@@ -51,6 +58,16 @@ EXTRACT_JS = r"""
 }
 """
 
+CARDS_JS = r"""
+(sel) => Array.from(document.querySelectorAll(sel)).slice(0, 30).map(el => {
+  const a = el.querySelector('h2 a[href], a.a-link-normal[href*="/dp/"], a[href]');
+  const parts = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) { const v = walker.currentNode.nodeValue.trim(); if (v) parts.push(v); }
+  return { text: parts.join(' '), href: a ? a.href : '' };
+}).filter(c => c.href)
+"""
+
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -67,6 +84,8 @@ def clean_cards(raw_cards, limit=12):
     out = []
     for c in raw_cards:
         t = normalize(c.get("text", ""))
+        if is_block_text(t):
+            continue
         if PRICE_RE.search(t) and len(t) > 12:
             out.append({"text": t, "url": c.get("href", "")})
         if len(out) >= limit:
@@ -398,7 +417,13 @@ async def _search_live(context, store, query, sem, cache_key):
                         continue
                     await page.wait_for_timeout(2500)
                 await _settle(page)
-                raw = await page.evaluate(EXTRACT_JS)
+                title = (await page.title()) or ""
+                head = (await page.inner_text("body"))[:1500]
+                if is_block_text(title + " " + head):
+                    last_err = "the store's bot protection refused this server (bot check page)"
+                    break  # every address on this site will show the same check
+                raw = await page.evaluate(CARDS_JS, store.card_selector) if store.card_selector else []
+                raw = raw or await page.evaluate(EXTRACT_JS)
                 cards = clean_cards(raw)
                 if cards:
                     result = {"store": store.key, "query": query, "url": page.url,
@@ -568,8 +593,66 @@ def search_all(queries, store_keys=None, fresh=False):
     queries = list(dict.fromkeys(queries))
     if not config.COLLECT_LIVE:
         return _cached_only(queries, store_keys)
+    if config.IN_CLOUD and not fresh:
+        import home_browser
+        home = home_browser.home_stores(store_keys)
+        if home:
+            return _search_with_home(queries, store_keys, home)
     with _browser_lock:
         return asyncio.run(_search_all(queries, store_keys, fresh))
+
+
+def check_stores(store_keys=None):
+    """The stores a price check covers right now (the home browser adds the ones the cloud can't open)."""
+    from stores import ALL_STORES
+    store_keys = store_keys or config.STORES
+    out = ready(store_keys)
+    if config.IN_CLOUD:
+        import home_browser
+        extra = [ALL_STORES[k] for k in home_browser.home_stores(store_keys) if k in ALL_STORES]
+        out = [s for s in scrapable(store_keys) if s in out or s in extra]
+    return out
+
+
+def _search_with_home(queries, store_keys, home):
+    """Cloud + home browser: the cloud reads the stores that open for it, the laptop the rest."""
+    import time as _t
+    import agent_trace as trace
+    import home_browser
+    from stores import ALL_STORES, store_name
+    t0 = _t.time()
+    need = [q for q in queries if any(db.cache_get(f"{s}|{q.lower()}", 24) is None for s in home)]
+    job = home_browser.request(home, need) if need else None
+    if job:
+        trace.step("home", f"asked Wafir's home browser to read {', '.join(store_name(s) for s in home)} "
+                           f"for {len(need)} item(s)")
+    res = {q: {} for q in queries}
+    own = [k for k in store_keys if k not in home]
+    if ready(own):
+        with _browser_lock:
+            part = asyncio.run(_search_all(queries, own, False))
+        for q in queries:
+            res[q].update(part.get(q, {}))
+    row = home_browser.wait(job, t0 + config.SEARCH_DEADLINE) if job else None
+    late = bool(job) and not (row and row["status"] == "done")
+    for s in home:
+        st = ALL_STORES.get(s)
+        if not st:
+            continue
+        for q in queries:
+            hit = db.cache_get(f"{s}|{q.lower()}", 24, with_ts=True)
+            if hit:
+                data, ts = hit
+                n = len(data.get("candidates") or [])
+                live = ts >= t0 - 1
+                trace.step("search", f"{s} · {q} → {n} products " + ("read live by the home browser" if live
+                                     else f"from memory ({(_t.time() - ts) / 3600:.0f} h old)"))
+                res[q][s] = {**data, "store": s, "query": q, "error": None, "home_live": live}
+            else:
+                res[q][s] = saved_fallback(st, q) or {
+                    "store": s, "query": q, "url": None, "candidates": [],
+                    "error": "the home browser didn't answer in time" if late else "no products found"}
+    return res
 
 
 def busy():

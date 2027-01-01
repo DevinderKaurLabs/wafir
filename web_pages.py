@@ -135,8 +135,9 @@ footer{padding:28px 0 40px;color:var(--soft);font-size:14px}
 <section class="band">
  <div class="wrap">
   <h2>Stores, live right now</h2>
-  <p class="sub">What happened the last time this server opened each store's website. Carrefour and noon refuse many cloud servers, so when they won't open live, Wafir uses the latest prices its home server saved to the shared memory, and says how old they are in the answer.</p>
-  <table class="st"><thead><tr><th>Store</th><th>Last live check from this server</th><th>Latest saved prices</th></tr></thead><tbody id="stores"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
+  <p class="sub">Carrefour, LuLu and noon refuse cloud servers, so Wafir splits the work: this cloud server reads the stores that open for it (Amazon.ae), and hands the others to Wafir's <b>home browser</b>, a browser on a home internet connection that shares Wafir's memory. If the home browser is offline, Wafir uses the latest saved prices and says how old they are.</p>
+  <p id="homeline" class="note" style="font-size:15px;margin:-10px 0 18px"></p>
+  <table class="st"><thead><tr><th>Store</th><th>How it is read right now</th><th>Latest saved prices</th></tr></thead><tbody id="stores"><tr><td colspan="3" class="mute">Loading…</td></tr></tbody></table>
   <p class="note">Careem Quik has no website: Meta's Muse, which partners with Careem, adds its prices through Wafir's Muse connector. Watch every agent step live on the <a href="/status">backend page</a>.</p>
  </div>
 </section>
@@ -184,6 +185,7 @@ footer{padding:28px 0 40px;color:var(--soft);font-size:14px}
   <h2>What runs where</h2>
   <div class="facts" style="margin-top:20px">
    <div class="box"><h3>This prototype, at $0 a month</h3><ul>
+    <li>Cloud brain, home browser: stores that block cloud servers are read by a browser on a home connection, through the shared database.</li>
     <li>One Python service on Render's free plan (512 MB, 0.1 CPU) serves this page, the WhatsApp webhook, the Muse connector and the petrol chart.</li>
     <li>Supabase (PostgreSQL) is the shared memory: users, saved lists, store prices and UAE fuel history.</li>
     <li>Free AI: Groq (gpt-oss, Whisper) with Gemini as automatic backup.</li>
@@ -385,11 +387,17 @@ async function stores() {
     const j = await (await fetch('/api/stores')).json();
     const rows = j.stores.map(s => {
       let live = '<span class="mute">Not checked since the server started</span>';
+      if (s.home) live = '<span class="ok">🏠 Read live by the home browser</span>';
+      else
       if (s.live === true) live = '<span class="ok">✓ Opened live</span> <span class="mute">' + s.checked_min_ago + ' min ago</span>';
       if (s.live === false) live = '<span class="warn">Refused this server</span> <span class="mute">' + s.checked_min_ago + ' min ago · uses saved prices</span>';
       const saved = s.saved_hours_ago == null ? '<span class="mute">none yet</span>' : (s.saved_hours_ago < 1 ? 'under an hour ago' : (s.saved_hours_ago < 48 ? Math.round(s.saved_hours_ago) + ' h ago' : Math.round(s.saved_hours_ago / 24) + ' days ago'));
       return '<tr><td><b>' + esc(s.store) + '</b></td><td>' + live + '</td><td>' + saved + '</td></tr>';
     });
+    const h = j.home || {};
+    document.getElementById('homeline').innerHTML = h.online
+      ? '<span class="live-dot"></span><b>Home browser online</b> · Carrefour, LuLu and noon are read live'
+      : '<b>Home browser offline</b>' + (h.last_seen_min != null ? ' (last seen ' + h.last_seen_min + ' min ago)' : '') + ' · those stores use the latest saved prices';
     document.getElementById('stores').innerHTML = rows.join('') || '<tr><td colspan="3">No stores set.</td></tr>';
   } catch (e) {}
 }

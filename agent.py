@@ -252,6 +252,7 @@ class Agent:
                 if r.get("saved_hours") is not None:
                     saved[s] = max(saved.get(s, 0), r["saved_hours"])
         plan["saved_prices"] = saved
+        plan["home_checked"] = sorted({s for q in results.values() for s, r in q.items() if r.get("home_live")})
         attach_card(plan, user.get("cards") or [])
         import basket_page
         plan["basket_id"] = basket_page.save(plan)
@@ -259,7 +260,7 @@ class Agent:
 
     def _run_list(self, user, items, raw):
         n = len(items)
-        names = [s.name for s in ready(config.STORES)]
+        names = [s.name for s in scraper.check_stores(config.STORES)]
         self.reply(user, f"⏳ Checking {n} item{'s' if n > 1 else ''} in {len(names)} stores "
                          f"({', '.join(names)}). This takes 1–2 minutes…")
         import agent_trace as trace
