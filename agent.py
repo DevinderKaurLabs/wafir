@@ -60,6 +60,21 @@ def attach_card(plan, card_ids):
     return plan
 
 
+NON_LATIN_LANGS = {"ar", "ur", "hi", "ml", "ta", "te", "bn", "fa", "ru", "zh", "ja", "ko", "th", "ne", "si", "gu",
+                   "mr", "kn", "pa", "ps", "he", "el", "uk"}
+
+
+def reply_language(text, guessed):
+    """The language to answer in. A list typed in English letters is answered in English, even
+    when it names Arabic foods ("laban", "labneh", "khubz") the model may take for Arabic."""
+    if config.FORCE_LANGUAGE:
+        return config.FORCE_LANGUAGE
+    g = (guessed or "").lower()[:2]
+    if g in NON_LATIN_LANGS and not re.search(r"[^\x00-\u024F\s\d\W]", text or ""):
+        return "en"
+    return g or None
+
+
 class Agent:
     def __init__(self, send, search_fn=None, match_fn=None, parse_fn=None, transcribe_fn=None):
         self.send = send
@@ -218,9 +233,10 @@ class Agent:
             __import__("agent_trace").step("understand", f"{len(parsed.get('items') or [])} items via "
                                      f"{llm.last_used() or 'AI'} in {clock.s()} s: "
                                      + ", ".join(it.get("search", "") for it in parsed.get("items") or []))
-        if parsed.get("language") and not from_voice:  # Whisper's language guess wins for voice
-            db.update_user(phone, lang=parsed["language"])
-            user["lang"] = parsed["language"]
+        lang = reply_language(text, parsed.get("language"))
+        if lang and not from_voice:  # Whisper's language guess wins for voice
+            db.update_user(phone, lang=lang)
+            user["lang"] = lang
         if not parsed.get("is_list"):
             return self.reply(user, messages.HELP)
         return self._run_list(user, parsed["items"], text)

@@ -19,7 +19,14 @@ Return JSON:
   "pack": "<pack size as shown, e.g. '2 L'>", "price": <price of ONE pack, number>,
   "packs": <how many packs to buy to cover the requested quantity and size>,
   "confidence": "high|medium|low"}]}
-If a store has no reasonable match, leave it out. Never invent prices; copy them from the box text."""
+This is a household shopping list: never pick catering, wholesale or bulk packs (e.g. "1000/Container",
+"case of 24", "carton of 12") unless the item asks for that quantity, and never pick a different
+product that only shares a word (altar or communion bread, pet food, toys, books, cosmetics, bottles
+or containers for the food). If a store has no normal household pack of the same product, leave it
+out. Never invent prices; copy them from the box text."""
+
+BULK_RE = re.compile(r"\b\d{2,}\s*/\s*(container|case|box|carton|pack)\b|\b(case|carton|bulk|wholesale) of \d{2,}"
+                     r"|\baltar bread\b|\bcommunion\b", re.I)
 
 
 def _price_in_text(price, text):
@@ -62,6 +69,8 @@ def match_item(item, store_results):
         cand = cands[idx]
         if not _price_in_text(price, cand["text"]):
             continue  # price not on the page -> reject
+        if BULK_RE.search(cand["text"]) and not BULK_RE.search(item.get("name", "")):
+            continue  # catering / bulk pack, or a different product that shares a word
         offers[store] = {
             "product": str(m.get("product") or cand["text"][:60]).strip(),
             "pack": str(m.get("pack") or "").strip(),

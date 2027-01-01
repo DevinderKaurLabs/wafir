@@ -120,6 +120,8 @@ CARD_APP_TIMEOUT = float(os.getenv("CARD_APP_TIMEOUT", "75"))
 AWAKE_FROM = int(os.getenv("AWAKE_FROM", "7"))
 AWAKE_TO = int(os.getenv("AWAKE_TO", "1"))
 AWAKE_UNTIL = os.getenv("AWAKE_UNTIL", "2027-01-30")
+# Answer only in this language (e.g. "en"); empty = answer in the language the person writes in.
+FORCE_LANGUAGE = os.getenv("FORCE_LANGUAGE", "").strip().lower()
 # The web demo (/try) checks at most this many items, so an answer comes in about two minutes.
 WEB_MAX_ITEMS = int(os.getenv("WEB_MAX_ITEMS", "6"))
 GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/DevinderKaurLabs/wafir")

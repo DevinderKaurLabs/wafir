@@ -89,6 +89,7 @@ def _web_send(phone, text):
 
 def _web_parse(text):
     parsed = llm.parse_list(text)
+    parsed["language"] = "en"  # the web demo answers in English only
     items = parsed.get("items") or []
     if parsed.get("is_list") and len(items) > config.WEB_MAX_ITEMS:
         job = _job()
@@ -118,8 +119,8 @@ def _run(job, text):
             if scraper.busy():
                 _step(job, "queue", "Another price check is using the store browser; yours starts right after it.")
             user = db.get_user(job["phone"])
-            if user.get("fuel_alerts", 1):
-                db.update_user(job["phone"], fuel_alerts=0)  # alerts go by WhatsApp only
+            if user.get("fuel_alerts", 1) or (user.get("lang") or "en") != "en":
+                db.update_user(job["phone"], fuel_alerts=0, lang="en")  # English only; alerts by WhatsApp only
             _agent.handle(job["phone"], text)
     except Exception as e:
         log.error("web demo job failed: %s", type(e).__name__)
@@ -155,7 +156,7 @@ def register(app):
             open_jobs = sum(1 for j in JOBS.values() if j["state"] != "done")
         if open_jobs >= MAX_OPEN_JOBS:
             return jsonify(error="Wafir is busy with other price checks right now. Please try again in 2 minutes."), 503
-        if re.match(r"^(family|عائلة|العائلة)\b", text.lower()):
+        if re.match(r"^family\b", text.lower()):
             jid = secrets.token_urlsafe(8)
             with _jobs_lock:
                 JOBS[jid] = {"phone": phone, "created": time.time(), "state": "done", "steps": [], "seconds": 0,

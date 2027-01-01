@@ -1081,3 +1081,17 @@ def test_cloud_hands_blocked_stores_to_the_home_browser(monkeypatch):
     assert r["milk 2 L"]["amazon"]["candidates"]
     assert r["milk 2 L"]["carrefour"]["home_live"] is True
     assert r["milk 2 L"]["lulu"]["candidates"] == [] and r["milk 2 L"]["lulu"]["error"] == "no products found"
+
+
+def test_reply_language_and_bulk_packs(monkeypatch):
+    import agent as agent_mod
+    import matcher
+    monkeypatch.setattr(config, "FORCE_LANGUAGE", "")
+    assert agent_mod.reply_language("Almarai laban 2 litre, white bread", "ar") == "en"
+    assert agent_mod.reply_language("حليب ٢ لتر", "ar") == "ar"
+    monkeypatch.setattr(config, "FORCE_LANGUAGE", "en")
+    assert agent_mod.reply_language("حليب ٢ لتر", "ar") == "en"
+    monkeypatch.setattr(llm, "chat_json", lambda *a, **k: {"matches": [
+        {"store": "amazon", "id": 0, "product": "Altar Bread", "price": 131.0, "packs": 1}]})
+    res = {"amazon": {"candidates": [{"text": 'Altar Bread - 1 1/8" White - 1000/Container AED 131.00', "url": "u"}]}}
+    assert matcher.match_item({"name": "white bread", "qty": 1, "size": ""}, res) == {}
