@@ -69,7 +69,11 @@ COLLECT_LIVE = _bool("COLLECT_LIVE", True)
 # search saved for that store in the last N days (by any Wafir server sharing the database).
 SAVED_FALLBACK_DAYS = float(os.getenv("SAVED_FALLBACK_DAYS", "7"))
 # Stores read over HTTP/1.1 in the cloud: their bot protection resets cloud HTTP/2 connections.
-HTTP1_STORES = [s.strip() for s in os.getenv("HTTP1_STORES", "carrefour,noon").split(",") if s.strip()]
+# (Off by default: tested on Render on 1 Jan 2027, Carrefour then hangs instead of refusing.)
+HTTP1_STORES = [s.strip() for s in os.getenv("HTTP1_STORES", "").split(",") if s.strip()]
+# A store that refused this server is not retried live for this many minutes: saved prices are
+# used straight away, so answers come faster.
+REFUSED_RETRY_MINUTES = float(os.getenv("REFUSED_RETRY_MINUTES", "60"))
 
 SPLIT_MIN_SAVING_AED = float(_first("SPLIT_MIN_EXTRA_SAVING_AED", "SPLIT_MIN_SAVING_AED", default="10"))
 MAX_ITEMS = int(os.getenv("MAX_ITEMS", "15"))

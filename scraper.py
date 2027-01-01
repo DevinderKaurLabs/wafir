@@ -324,6 +324,12 @@ async def _search_one(context, store, query, sem, fresh=False):
         trace.step("search", f"{store.key} · {query} → {len(cached.get('candidates') or [])} products "
                              f"from memory (found in the last {config.CACHE_HOURS:g} h)")
         return {**cached, "store": store.key, "query": query}  # saved under another spelling, e.g. "Milk"
+    h = HEALTH.get(store.key)
+    if (h and not h["ok"] and "refused" in h["detail"] and not fresh
+            and _t.time() - h["at"] < config.REFUSED_RETRY_MINUTES * 60):
+        saved = saved_fallback(store, query)  # it refused us minutes ago: don't wait for it again
+        if saved:
+            return saved
     result = await _search_live(context, store, query, sem, cache_key)
     n = len(result.get("candidates") or [])
     trace.step("search", f"{store.key} · {query} → " + (f"{n} products live in {clock.s()} s" if n
@@ -370,7 +376,7 @@ async def _search_live(context, store, query, sem, cache_key):
             page = await context.new_page()
             page.set_default_timeout(15000)
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=40000)
+                await page.goto(url, wait_until="domcontentloaded", timeout=25000 if config.IN_CLOUD else 40000)
                 if how == "box":
                     await page.wait_for_timeout(2500)
                     await _close_popups(page)
@@ -481,7 +487,7 @@ async def _search_all(queries, store_keys, fresh=False):
 
             async def store_run(store, qs):
                 nonlocal context
-                out = {}
+                out = got.setdefault(store.key, {})
                 context = await open_context(p, http1=store.key in config.HTTP1_STORES)
                 await context.route("**/*", block_heavy)
                 try:
@@ -495,16 +501,19 @@ async def _search_all(queries, store_keys, fresh=False):
                     context = None
                 return out
 
+            got = {}  # filled as each store finishes, so a deadline keeps what is already done
+
             async def all_stores():
-                got = {}
                 for st in stores:
                     got[st.key] = await store_run(st, queries)
-                return got
             whole = asyncio.ensure_future(all_stores())
             await asyncio.wait([whole], timeout=config.SEARCH_DEADLINE)
-            got = whole.result() if whole.done() and not whole.exception() else {}
             if not whole.done():
                 whole.cancel()
+                try:
+                    await asyncio.wait_for(whole, timeout=15)
+                except BaseException:
+                    pass
             results = [got.get(s.key, {}).get(q) or saved_fallback(s, q) or {"store": s.key, "query": q,
                        "url": None, "candidates": [], "error": "too slow to answer in time"} for s, q in jobs]
             if context is not None:
